@@ -85,21 +85,23 @@ bind-addr: "0.0.0.0:1443"
 extra-bind-addrs: ["0.0.0.0:8443"]
 ```
 
-The client can use a different local socket for each extra path:
+The client creates a separate UDP socket for every extra path.
 
 ```yaml
 addr: "server.example:1443"
 extra-paths:
+  - "server.example:8443"
   - bind-addr: "0.0.0.0:0"
+    addr: "server.example:1443"
   - bind-addr: "0.0.0.0:50001"
     addr: "server.example:8443"
 ```
 
-The first entry binds an OS-assigned local port and connects to the same
-resolved server address as the initial path. The second fixes the local port
-and targets a different server port. A plain address string in `extra-paths`
-continues to use the primary client socket. Each explicit `bind-addr` needs
-an available local address and port. The extra sockets inherit the outbound
-firewall mark, device binding (if configured), and Android socket protection.
+The first entry inherits the outbound address or device binding and gets an
+OS-assigned local port. The second explicitly requests an OS-assigned port on
+`0.0.0.0`, and the third binds port 50001. Each mapping requires a remote
+`addr`. Set `bind-addr` to override the outbound binding with a local socket
+address or device name. Extra sockets inherit the outbound firewall mark and
+Android socket protection.
 Multipath must be negotiated for extra paths to carry data. Each validated
 extra path opens as available.

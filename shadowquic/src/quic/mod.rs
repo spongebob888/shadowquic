@@ -3,7 +3,12 @@ use std::{
     sync::Arc,
 };
 
-use crate::{Stoppable, error::SResult, msgs::squic::ConnStats, utils::socket_opt::SocketFactory};
+use crate::{
+    Stoppable,
+    error::{SError, SResult},
+    msgs::squic::ConnStats,
+    utils::socket_opt::SocketFactory,
+};
 use async_trait::async_trait;
 use bytes::Bytes;
 use thiserror::Error;
@@ -28,12 +33,27 @@ pub trait QuicClient: Send + Sync {
     async fn new(cfg: &Self::SC) -> SResult<Self>
     where
         Self: Sized;
+    async fn new_with_socket_factories(
+        cfg: &Self::SC,
+        socket_factories: &[Arc<dyn SocketFactory>],
+    ) -> SResult<Self>
+    where
+        Self: Sized,
+    {
+        let primary = socket_factories
+            .first()
+            .ok_or_else(|| SError::InvalidConfig("missing primary socket factory".into()))?;
+        Self::new_with_socket_factory(cfg, primary.clone()).await
+    }
     async fn new_with_socket_factory(
         cfg: &Self::SC,
         socket_factory: Arc<dyn SocketFactory>,
     ) -> SResult<Self>
     where
-        Self: Sized;
+        Self: Sized,
+    {
+        Self::new_with_socket_factories(cfg, &[socket_factory]).await
+    }
     async fn connect(&self, addr: SocketAddr, server_name: &str) -> Result<Self::C, QuicErrorRepr>;
     fn rebind(&self, _socket: UdpSocket) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())

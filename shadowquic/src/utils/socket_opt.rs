@@ -15,7 +15,20 @@ pub trait SocketFactory: Send + Sync {
             "socket factory does not support per-path UDP binds",
         ))
     }
+
+    /// Create an additional socket for a SunnyQUIC path bound to a device.
+    async fn create_device_bound_udp_socket(
+        &self,
+        _device: &str,
+        _peer: &str,
+    ) -> io::Result<Socket> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "socket factory does not support per-path UDP device binds",
+        ))
+    }
 }
+#[derive(Clone)]
 pub struct UdpSocketFactory {
     pub addr: String,
     pub interface: Option<Interface>,
@@ -27,20 +40,31 @@ pub struct UdpSocketFactory {
 #[async_trait::async_trait]
 impl SocketFactory for UdpSocketFactory {
     async fn create_socket(&self) -> std::io::Result<socket2::Socket> {
-        self.bind_udp_socket(None, &self.addr).await
+        self.bind_udp_socket(None, self.interface.as_ref(), &self.addr)
+            .await
     }
 
     async fn create_bound_udp_socket(&self, local: SocketAddr, peer: &str) -> io::Result<Socket> {
-        self.bind_udp_socket(Some(local), peer).await
+        self.bind_udp_socket(Some(local), self.interface.as_ref(), peer)
+            .await
+    }
+
+    async fn create_device_bound_udp_socket(&self, device: &str, peer: &str) -> io::Result<Socket> {
+        self.bind_udp_socket(None, Some(&Interface::Device(device.to_owned())), peer)
+            .await
     }
 }
 
 impl UdpSocketFactory {
-    async fn bind_udp_socket(&self, local: Option<SocketAddr>, peer: &str) -> io::Result<Socket> {
+    async fn bind_udp_socket(
+        &self,
+        local: Option<SocketAddr>,
+        interface: Option<&Interface>,
+        peer: &str,
+    ) -> io::Result<Socket> {
         // A dedicated bind already determines the family. Only device policy
         // needs to look up the peer to recognize the loopback exception.
-        let destination = if local.is_none() || matches!(self.interface, Some(Interface::Device(_)))
-        {
+        let destination = if local.is_none() || matches!(interface, Some(Interface::Device(_))) {
             let peer = peer.parse::<SocksAddr>().map_err(io::Error::other)?;
             Some(
                 crate::dns::resolve_destination(self.resolver.as_ref(), &peer, None)
@@ -50,8 +74,8 @@ impl UdpSocketFactory {
         } else {
             None
         };
-        let configured_bind = match self.interface {
-            Some(Interface::Address(addr)) => Some(addr),
+        let configured_bind = match interface {
+            Some(Interface::Address(addr)) => Some(*addr),
             _ => None,
         };
         let socket = if let Some(bind_addr) = local.or(configured_bind) {
@@ -96,7 +120,7 @@ impl UdpSocketFactory {
             }
         }
 
-        if let Some(Interface::Device(ref device_name)) = self.interface {
+        if let Some(Interface::Device(device_name)) = interface {
             if destination.is_some_and(|addr| addr.ip().is_loopback()) {
                 tracing::trace!(
                     event = "connectivity:interface_binding_skipped",

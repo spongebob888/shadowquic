@@ -8,8 +8,8 @@ use tracing::{error, info};
 
 use crate::{
     Outbound,
-    config::{AuthUser, SunnyQuicClientCfg},
-    dns::ResolverManager,
+    config::{AuthUser, Interface, SunnyQuicClientCfg},
+    dns::{DnsService, ResolverManager},
     error::SError,
     msgs::squic::{SQExtError, UserStats},
     quic::{QuicClient, QuicConnection},
@@ -26,12 +26,44 @@ use crate::squic::{SQConn, handle_udp_packet_recv};
 
 pub type SunnyQuicConn = SQClientConn<<EndClient as QuicClient>::C>;
 
+pub(super) fn client_socket_factories(
+    cfg: &SunnyQuicClientCfg,
+    resolver: Arc<dyn DnsService>,
+    try_dual_stack: bool,
+) -> Vec<Arc<dyn SocketFactory>> {
+    let primary = UdpSocketFactory {
+        addr: cfg.addr.clone(),
+        interface: cfg.socket_opt.bind_interface.clone(),
+        fw_mark: cfg.socket_opt.fw_mark,
+        protect_path: cfg.protect_path.clone(),
+        try_dual_stack,
+        resolver,
+    };
+    let mut factories: Vec<Arc<dyn SocketFactory>> = vec![Arc::new(primary.clone())];
+    let default_binding = primary.interface.clone().map(|binding| match binding {
+        Interface::Address(mut addr) => {
+            addr.set_port(0);
+            Interface::Address(addr)
+        }
+        binding => binding,
+    });
+    for path in &cfg.extra_paths {
+        factories.push(Arc::new(UdpSocketFactory {
+            addr: path.addr.to_string(),
+            interface: path.bind_addr.clone().or_else(|| default_binding.clone()),
+            ..primary.clone()
+        }));
+    }
+    factories
+}
+
 pub struct SunnyQuicClient {
     pub quic_conn: Mutex<Option<SunnyQuicConn>>,
     pub config: SunnyQuicClientCfg,
     pub quic_end: OnceCell<EndClient>,
     pub addr_resolver: Arc<dyn crate::dns::DnsService>,
-    pub socket_factory: Arc<dyn SocketFactory>,
+    // Each path has one SocketFactory
+    pub socket_factory: Vec<Arc<dyn SocketFactory>>,
 }
 impl SunnyQuicClient {
     pub fn new(cfg: SunnyQuicClientCfg, resolver_manager: Arc<ResolverManager>) -> Self {
@@ -45,23 +77,17 @@ impl SunnyQuicClient {
         let addr_resolver = resolver_manager
             .resolver(&tag)
             .unwrap_or_else(|| panic!("dns resolver not found: {}", tag));
+        let factories = client_socket_factories(&cfg, addr_resolver.clone(), false);
         Self {
             quic_conn: Mutex::new(None),
             quic_end: OnceCell::new(),
-            socket_factory: Arc::new(UdpSocketFactory {
-                addr: cfg.addr.clone(),
-                interface: cfg.socket_opt.bind_interface.clone(),
-                fw_mark: cfg.socket_opt.fw_mark,
-                protect_path: cfg.protect_path.clone(),
-                try_dual_stack: true,
-                resolver: addr_resolver.clone(),
-            }),
+            socket_factory: factories,
             addr_resolver,
             config: cfg,
         }
     }
     pub async fn init_endpoint(&self) -> Result<EndClient, SError> {
-        EndClient::new_with_socket_factory(&self.config, self.socket_factory.clone()).await
+        EndClient::new_with_socket_factories(&self.config, &self.socket_factory).await
     }
 
     pub async fn get_conn(&self) -> Result<SunnyQuicConn, SError> {

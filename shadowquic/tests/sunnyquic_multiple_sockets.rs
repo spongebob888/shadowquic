@@ -1,8 +1,15 @@
 #![cfg(feature = "sunnyquic-noq")]
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    time::Duration,
+};
 
-use noq::{Connection, PathId};
+use noq::{
+    Connection, PathId,
+    udp::{Transmit, UdpSocketState},
+};
 use shadowquic::{
     config::{Interface, QuicPath, SunnyQuicClientCfg, SunnyQuicServerCfg},
     quic::{QuicClient, QuicServer},
@@ -58,12 +65,9 @@ async fn exercise(
     secondary: SocketAddr,
     local: Option<&str>,
 ) -> Result<()> {
-    let extra = match local {
-        None => QuicPath::Remote(secondary.to_string()),
-        Some(bind) => QuicPath::Bound {
-            bind_addr: bind.parse()?,
-            addr: (primary != secondary).then(|| secondary.to_string()),
-        },
+    let extra = QuicPath {
+        bind_addr: local.map(str::parse).transpose()?.map(Interface::Address),
+        addr: secondary.into(),
     };
     let client = client(primary, vec![extra]).await?;
     let (c, s) = tokio::try_join!(
@@ -77,10 +81,7 @@ async fn exercise(
     let primary_ip = server_primary.ip().to_canonical();
     let extra_ip = server_extra.ip().to_canonical();
     if primary_ip == extra_ip {
-        assert_eq!(
-            server_primary.port() != server_extra.port(),
-            local.is_some()
-        );
+        assert_ne!(server_primary.port(), server_extra.port());
     } else {
         assert!(local.is_some());
         assert!(primary_ip.is_loopback() && extra_ip.is_loopback());
@@ -122,18 +123,40 @@ async fn two_client_ports_to_one_server_port() -> Result<()> {
 }
 
 #[tokio::test]
-async fn one_client_port_to_two_wildcard_listeners() -> Result<()> {
+async fn separate_client_sockets_to_two_wildcard_listeners() -> Result<()> {
     let server = server("0.0.0.0:0", &["0.0.0.0:0"]).await?;
     // Start the handshake on the second listener. Send the extra path to the
     // first listener. Both must reply from the IP and port originally addressed.
-    let alternate_ip = if std::net::UdpSocket::bind("127.0.0.2:0").is_ok() {
-        "127.0.0.2"
+    let alternate = Ipv4Addr::new(127, 0, 0, 2);
+    let primary_ip = if can_reply_from(alternate)? {
+        alternate
     } else {
-        "127.0.0.1"
+        Ipv4Addr::LOCALHOST
     };
-    let addr = SocketAddr::new(alternate_ip.parse()?, server.bound_addrs()[1].port());
-    let extra = SocketAddr::new("127.0.0.1".parse()?, server.bound_addrs()[0].port());
+    let addr = SocketAddr::from((primary_ip, server.bound_addrs()[1].port()));
+    let extra = SocketAddr::from((Ipv4Addr::LOCALHOST, server.bound_addrs()[0].port()));
     timeout(Duration::from_secs(15), exercise(server, addr, extra, None)).await?
+}
+
+fn can_reply_from(ip: Ipv4Addr) -> io::Result<bool> {
+    // Winsock can bind 127.0.0.2 but reject it as an explicit source on a wildcard socket.
+    let sender = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    receiver.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let state = UdpSocketState::new((&sender).into())?;
+    let transmit = Transmit {
+        destination: receiver.local_addr()?,
+        contents: b"probe",
+        src_ip: Some(ip.into()),
+        ecn: None,
+        segment_size: None,
+    };
+    if state.try_send((&sender).into(), &transmit).is_err() {
+        return Ok(false);
+    }
+    Ok(receiver
+        .recv_from(&mut [0; 5])
+        .is_ok_and(|(_, source)| source.ip() == ip))
 }
 
 #[tokio::test]
@@ -167,23 +190,34 @@ async fn ipv4_primary_and_ipv6_extra_socket() -> Result<()> {
 fn extra_paths_accept_remote_strings_and_explicit_socket_bindings() {
     let yaml = r#"
 - "localhost:443"
-- bind-addr: "0.0.0.0:0"
+- addr: "[::1]:443"
 - bind-addr: "127.0.0.1:50001"
   addr: "localhost:8443"
+- bind-addr: eth0
+  addr: "192.0.2.1:443"
 "#;
     let paths: Vec<QuicPath> = serde_saphyr::from_str(yaml).unwrap();
-    assert!(matches!(&paths[0], QuicPath::Remote(addr) if addr == "localhost:443"));
-    assert!(
-        matches!(&paths[1], QuicPath::Bound { addr: None, bind_addr } if bind_addr.port() == 0)
-    );
-    assert!(
-        matches!(&paths[2], QuicPath::Bound { addr: Some(addr), bind_addr } if addr == "localhost:8443" && bind_addr.port() == 50001)
-    );
-    assert!(
-        serde_saphyr::from_str::<QuicPath>(
-            "bind-addr: '127.0.0.1:0'
-unknown: true"
-        )
-        .is_err()
-    );
+    let expected = [
+        ("localhost:443", None),
+        ("[::1]:443", None),
+        (
+            "localhost:8443",
+            Some(Interface::Address("127.0.0.1:50001".parse().unwrap())),
+        ),
+        ("192.0.2.1:443", Some(Interface::Device("eth0".into()))),
+    ];
+    assert_eq!(paths.len(), expected.len());
+    for (path, (addr, bind_addr)) in paths.iter().zip(expected) {
+        assert_eq!(path.addr, addr.parse().unwrap());
+        assert_eq!(path.bind_addr, bind_addr);
+    }
+
+    for invalid in [
+        "localhost",
+        "addr: 'localhost:abc'",
+        "bind-addr: '127.0.0.1:0'",
+        "addr: 'localhost:443'\nunknown: true",
+    ] {
+        assert!(serde_saphyr::from_str::<QuicPath>(invalid).is_err());
+    }
 }

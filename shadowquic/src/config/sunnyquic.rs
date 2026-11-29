@@ -1,15 +1,16 @@
 use std::{net::SocketAddr, path::PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::config::{
     AuthUser, BrutalParams, CipherSuitePreference, CongestionControl, DurationMs,
-    HasCipherSuitePreference, SocketOpt, default_alpn, default_congestion_control, default_gso,
-    default_half_close_timeout, default_inbound_max_streams, default_initial_mtu,
+    HasCipherSuitePreference, Interface, SocketOpt, default_alpn, default_congestion_control,
+    default_gso, default_half_close_timeout, default_inbound_max_streams, default_initial_mtu,
     default_keep_alive_interval, default_min_mtu, default_mtu_discovery,
     default_outbound_max_streams, default_over_stream, default_store_flush_interval,
     default_stream_receive_window, default_zero_rtt,
 };
+use crate::msgs::socks5::SocksAddr;
 
 pub(crate) fn default_multipath_num() -> u32 {
     12
@@ -357,27 +358,35 @@ impl HasCipherSuitePreference for SunnyQuicClientCfg {
     }
 }
 
-/// A remote address on the primary socket, or a path with a dedicated local socket.
-#[derive(Deserialize, Clone, Debug)]
-#[serde(untagged, rename_all_fields = "kebab-case", deny_unknown_fields)]
-pub enum QuicPath {
-    Remote(String),
-    #[cfg(feature = "sunnyquic-noq")]
-    Bound {
-        bind_addr: SocketAddr,
-        /// Defaults to the address actually used to establish the connection.
-        addr: Option<String>,
-    },
+/// A remote address and local binding for a dedicated UDP socket.
+#[derive(Clone, Debug)]
+pub struct QuicPath {
+    /// Local address or device. By default, inherit the outbound binding with a new local port.
+    pub bind_addr: Option<Interface>,
+    /// Remote address for this path.
+    pub addr: SocksAddr,
 }
 
-impl From<String> for QuicPath {
-    fn from(addr: String) -> Self {
-        Self::Remote(addr)
-    }
-}
+/// For compatibility, it first try direct deserialize
+///  into addr field without name. Then used named struct deserializer
+impl<'de> Deserialize<'de> for QuicPath {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, rename_all_fields = "kebab-case", deny_unknown_fields)]
+        enum Path {
+            Address(SocksAddr),
+            Fields {
+                bind_addr: Option<Interface>,
+                addr: SocksAddr,
+            },
+        }
 
-impl From<&str> for QuicPath {
-    fn from(addr: &str) -> Self {
-        Self::Remote(addr.to_owned())
+        Ok(match Path::deserialize(deserializer)? {
+            Path::Address(addr) => Self {
+                bind_addr: None,
+                addr,
+            },
+            Path::Fields { bind_addr, addr } => Self { bind_addr, addr },
+        })
     }
 }

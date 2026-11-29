@@ -11,6 +11,7 @@ use super::{
     brutal::BrutalConfig,
     multi_socket::{MultiSocket, socket_alias},
 };
+use crate::{dns::DnsService, sunnyquic::outbound::client_socket_factories};
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -39,7 +40,7 @@ use noq::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 
 use crate::{
     config::{
-        CipherSuitePreference, CongestionControl, QuicPath, SunnyQuicClientCfg, SunnyQuicServerCfg,
+        CipherSuitePreference, CongestionControl, SunnyQuicClientCfg, SunnyQuicServerCfg,
         maybe_warn_cipher_suite_on_weak_arch, normalize_cipher_suite_preference,
     },
     error::{SError, SResult},
@@ -58,11 +59,12 @@ pub struct EndClient {
     zero_rtt: bool,
     paths: Arc<[ExtraPath]>,
     primary_family: SocketFamily,
+    resolver: Arc<dyn DnsService>,
 }
 
 #[derive(Clone)]
 struct ExtraPath {
-    remote: Option<String>,
+    remote: String,
     local_alias: Option<IpAddr>,
     family: SocketFamily,
 }
@@ -222,18 +224,9 @@ impl QuicClient for EndClient {
             fake_ip: None,
             cache: Arc::new(crate::dns::DnsCache::default()),
         });
-        Self::new_with_socket_factory(
-            cfg,
-            Arc::new(crate::utils::socket_opt::UdpSocketFactory {
-                addr: cfg.addr.clone(),
-                interface: cfg.socket_opt.bind_interface.clone(),
-                fw_mark: cfg.socket_opt.fw_mark,
-                protect_path: cfg.protect_path.clone(),
-                try_dual_stack: true,
-                resolver,
-            }),
-        )
-        .await
+        
+        let factories = client_socket_factories(cfg, resolver, false);
+        Self::new_with_socket_factories(cfg, &factories).await
     }
     async fn connect(&self, addr: SocketAddr, server_name: &str) -> Result<Self::C, QuicErrorRepr> {
         if !self.primary_family.supports(addr) {
@@ -285,48 +278,58 @@ impl QuicClient for EndClient {
             x
         };
         tokio::spawn(
-            add_extra_paths(conn.clone(), addr, self.paths.clone(), accepted_0rtt)
-                .in_current_span(),
+            add_extra_paths(
+                conn.clone(),
+                addr,
+                self.paths.clone(),
+                accepted_0rtt,
+                self.addr,
+            )
+            .in_current_span(),
         );
         Ok(conn)
     }
 
-    async fn new_with_socket_factory(
+    async fn new_with_socket_factories(
         cfg: &Self::SC,
-        socket_factory: Arc<dyn SocketFactory>,
+        socket_factories: &[Arc<dyn SocketFactory>],
     ) -> SResult<Self> {
-        let primary = socket_factory.create_socket().await?;
-        let primary_family = SocketFamily::of(&primary)?;
-        let mut sockets = vec![UdpSocket::from(primary)];
-        let multiple_sockets = cfg
-            .extra_paths
-            .iter()
-            .any(|p| matches!(p, QuicPath::Bound { .. }));
-        let mut paths = Vec::with_capacity(cfg.extra_paths.len());
-        for path in &cfg.extra_paths {
-            let path = match path {
-                QuicPath::Remote(remote) => ExtraPath {
-                    remote: Some(remote.clone()),
-                    local_alias: multiple_sockets.then(|| socket_alias(0)),
-                    family: primary_family,
-                },
-                QuicPath::Bound { addr, bind_addr } => {
-                    let local_alias = socket_alias(sockets.len());
-                    let socket = socket_factory
-                        .create_bound_udp_socket(*bind_addr, addr.as_deref().unwrap_or(&cfg.addr))
-                        .await?;
-                    let family = SocketFamily::of(&socket)?;
-                    sockets.push(socket.into());
-                    ExtraPath {
-                        remote: addr.clone(),
-                        local_alias: Some(local_alias),
-                        family,
-                    }
-                }
-            };
-            paths.push(path);
+        let expected = cfg.extra_paths.len() + 1;
+        if socket_factories.len() != expected {
+            return Err(SError::InvalidConfig(format!(
+                "SunnyQUIC needs {expected} socket factories, got {}",
+                socket_factories.len(),
+            )));
         }
-        let end = endpoint_with_sockets(sockets, None)?;
+        let mut sockets = Vec::with_capacity(expected);
+        for factory in socket_factories {
+            sockets.push(factory.create_socket().await?);
+        }
+        Self::from_sockets(cfg, sockets)
+    }
+
+    type C = Connection;
+}
+
+impl EndClient {
+    fn from_sockets(cfg: &SunnyQuicClientCfg, sockets: Vec<socket2::Socket>) -> SResult<Self> {
+        let mut sockets = sockets.into_iter();
+        let primary = sockets.next().expect("primary socket");
+        let primary_family = SocketFamily::of(&primary)?;
+        let mut udp_sockets = vec![UdpSocket::from(primary)];
+        let mut paths = Vec::with_capacity(cfg.extra_paths.len());
+        for (path, socket) in cfg.extra_paths.iter().zip(sockets) {
+            let local_alias = socket_alias(udp_sockets.len());
+            let family = SocketFamily::of(&socket)?;
+            udp_sockets.push(socket.into());
+            let extra_path = ExtraPath {
+                remote: path.addr.to_string(),
+                local_alias: Some(local_alias),
+                family,
+            };
+            paths.push(extra_path);
+        }
+        let end = endpoint_with_sockets(udp_sockets, None)?;
         end.set_default_client_config(gen_client_cfg(cfg));
         Ok(EndClient {
             inner: end,
@@ -335,8 +338,6 @@ impl QuicClient for EndClient {
             zero_rtt: cfg.zero_rtt,
         })
     }
-
-    type C = Connection;
 }
 
 fn endpoint_with_sockets(
@@ -375,19 +376,16 @@ async fn add_extra_paths(
     for extra in extra_paths.iter().cloned() {
         let conn = conn.clone();
         let fut = async move {
-            let remote = if let Some(name) = &extra.remote {
-                match tokio::net::lookup_host(name).await {
-                    Ok(mut addrs) => addrs.find(|addr| extra.family.supports(*addr)),
-                    Err(err) => {
-                        warn!(event = "quic:path_add_failed", %name, %err, "resolving extra path failed");
-                        return;
-                    }
+            let name = extra.remote.as_str();
+            let remote = match tokio::net::lookup_host(name).await {
+                Ok(mut addrs) => addrs.find(|addr| extra.family.supports(*addr)),
+                Err(err) => {
+                    warn!(event = "quic:path_add_failed", %name, %err, "resolving extra path failed");
+                    return;
                 }
-            } else {
-                extra.family.supports(primary).then_some(primary)
             };
             let Some(path) = remote else {
-                warn!(event = "quic:path_add_failed", remote = ?extra.remote, "no compatible address for extra path");
+                warn!(event = "quic:path_add_failed", remote = %extra.remote, "no compatible address for extra path");
                 return;
             };
             if path == primary
@@ -567,29 +565,28 @@ impl QuicServer for EndServer {
         let mut crypto = gen_server_crypto(cfg)?;
         let config = gen_server_config(cfg, &mut crypto);
 
-        let (endpoint, bound_addrs) = if cfg.extra_bind_addrs.is_empty() {
-            let endpoint = noq::Endpoint::server(config, cfg.bind_addr)?;
-            let addr = endpoint.local_addr()?;
-            (endpoint, vec![addr])
-        } else {
-            let mut sockets = Vec::new();
-            let mut addrs = Vec::new();
-            for addr in std::iter::once(&cfg.bind_addr).chain(&cfg.extra_bind_addrs) {
-                let socket = socket2::Socket::new(
-                    socket2::Domain::for_address(*addr),
-                    socket2::Type::DGRAM,
-                    Some(socket2::Protocol::UDP),
-                )?;
-                if addr.is_ipv6() {
+        let mut sockets = Vec::new();
+        let mut bound_addrs = Vec::new();
+        for &addr in std::iter::once(&cfg.bind_addr).chain(&cfg.extra_bind_addrs) {
+            let socket = socket2::Socket::new(
+                socket2::Domain::for_address(addr),
+                socket2::Type::DGRAM,
+                Some(socket2::Protocol::UDP),
+            )?;
+            if let SocketAddr::V6(addr) = addr {
+                if addr.ip().is_unspecified() || addr.ip().to_ipv4_mapped().is_some() {
                     let _ = socket.set_only_v6(false);
+                } else {
+                    // Winsock rejects IPv4 options on a socket bound to a specific IPv6 IP.
+                    socket.set_only_v6(true)?;
                 }
-                socket.bind(&(*addr).into())?;
-                let socket = UdpSocket::from(socket);
-                addrs.push(socket.local_addr()?);
-                sockets.push(socket);
             }
-            (endpoint_with_sockets(sockets, Some(config))?, addrs)
-        };
+            socket.bind(&addr.into())?;
+            let socket = UdpSocket::from(socket);
+            bound_addrs.push(socket.local_addr()?);
+            sockets.push(socket);
+        }
+        let endpoint = endpoint_with_sockets(sockets, Some(config))?;
         let cfg = Arc::new(ArcSwap::from_pointee(cfg.clone()));
         let (sender, receiver) = mpsc::channel(ACCEPT_QUEUE_CAPACITY);
         let accept_endpoint = endpoint.clone();

@@ -3,7 +3,7 @@ use std::{io, sync::Arc, time::Duration};
 
 use shadowquic::{
     Manager,
-    config::{AuthUser, QuicPath, SunnyQuicClientCfg, SunnyQuicServerCfg},
+    config::{AuthUser, Interface, QuicPath, SunnyQuicClientCfg, SunnyQuicServerCfg},
     direct::outbound::DirectOut,
     dns::ResolverManager,
     squic::outbound::connect_tcp,
@@ -78,9 +78,9 @@ async fn experiment() -> Result<()> {
     let client = SunnyQuicClient::new(
         SunnyQuicClientCfg {
             addr: primary.to_string(),
-            extra_paths: vec![QuicPath::Bound {
-                addr: Some(extra.to_string()),
-                bind_addr: LOCAL.parse()?,
+            extra_paths: vec![QuicPath {
+                addr: extra.into(),
+                bind_addr: Some(Interface::Address(LOCAL.parse()?)),
             }],
             username: user.username,
             password: user.password,
