@@ -30,6 +30,7 @@ pub const MAX_DATAGRAM_WINDOW: u64 = MAX_WINDOW_BASE * 2;
 pub trait QuicClient: Send + Sync {
     type C: QuicConnection;
     type SC: Clone + Send + Sync + 'static;
+    #[deprecated = "use new_with_socket_factory or new_with_socket_factories instead"]
     async fn new(cfg: &Self::SC) -> SResult<Self>
     where
         Self: Sized;
@@ -80,6 +81,16 @@ pub trait QuicConnection: Send + Sync + Clone + 'static {
     async fn accept_uni(&self) -> Result<(Self::RecvStream, u64), QuicErrorRepr>;
     async fn read_datagram(&self) -> Result<Bytes, QuicErrorRepr>;
     async fn send_datagram(&self, bytes: Bytes) -> Result<(), QuicErrorRepr>;
+    /// Open and validate a path through an existing local UDP socket.
+    async fn add_path(
+        &self,
+        _local_addr: SocketAddr,
+        _dst_addr: SocketAddr,
+    ) -> Result<(), QuicErrorRepr> {
+        Err(QuicErrorRepr::QuicIoError(
+            "this QUIC backend does not support adding paths".into(),
+        ))
+    }
     fn close(&self, error_code: u64, reason: &[u8]);
     fn close_reason(&self) -> Option<QuicErrorRepr>;
     fn remote_address(&self) -> SocketAddr;

@@ -3,19 +3,21 @@
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
+    sync::Arc,
     time::Duration,
 };
 
 use noq::{
-    Connection, PathId,
+    PathId,
     udp::{Transmit, UdpSocketState},
 };
 use shadowquic::{
     config::{Interface, QuicPath, SunnyQuicClientCfg, SunnyQuicServerCfg},
-    quic::{QuicClient, QuicServer},
-    sunnyquic::{EndClient, EndServer},
+    dns::ResolverManager,
+    quic::{QuicClient, QuicConnection, QuicServer},
+    sunnyquic::{EndClient, EndServer, outbound::SunnyQuicClient},
 };
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -43,20 +45,9 @@ async fn client(primary: SocketAddr, extra_paths: Vec<QuicPath>) -> Result<EndCl
         ..Default::default()
     };
     cfg.socket_opt.bind_interface = Some(Interface::Address("127.0.0.1:0".parse()?));
-    Ok(EndClient::new(&cfg).await?)
-}
-
-async fn validated_extra(conn: &Connection) -> Result<noq::Path> {
-    loop {
-        if let Some(path) = conn.path(1u32.into())
-            && path.stats().frame_rx.path_response > 0
-        {
-            return Ok(conn
-                .open_path_ensure(path.network_path()?, Default::default())
-                .await?);
-        }
-        sleep(Duration::from_millis(5)).await;
-    }
+    Ok(SunnyQuicClient::new(cfg, Arc::new(ResolverManager::new()))
+        .init_endpoint()
+        .await?)
 }
 
 async fn exercise(
@@ -74,7 +65,12 @@ async fn exercise(
         client.connect(primary, "localhost"),
         QuicServer::accept(&server)
     )?;
-    let second = validated_extra(&c).await?;
+    assert_eq!(c.bound_addrs().len(), 2);
+    let local = c.bound_addrs()[1];
+    c.handshake_confirmed().await?;
+    assert!(c.path(1u32.into()).is_none());
+    c.add_path(local, secondary).await?;
+    let second = c.path(1u32.into()).expect("extra path validated");
     let first = c.path(PathId::ZERO).unwrap();
     let server_primary = s.path(PathId::ZERO).unwrap().remote_address()?;
     let server_extra = s.path(second.id()).unwrap().remote_address()?;
@@ -83,16 +79,15 @@ async fn exercise(
     if primary_ip == extra_ip {
         assert_ne!(server_primary.port(), server_extra.port());
     } else {
-        assert!(local.is_some());
         assert!(primary_ip.is_loopback() && extra_ip.is_loopback());
     }
     assert_eq!(first.remote_address()?.port(), primary.port());
     assert_eq!(second.remote_address()?.port(), secondary.port());
 
     // Keep the same application stream open while abandoning the initial path.
-    let (mut tx, mut rx) = c.open_bi().await?;
+    let (mut tx, mut rx, _) = c.open_bi().await?;
     tx.write_all(b"first").await?;
-    let (mut reply, mut request) = s.accept_bi().await?;
+    let (mut reply, mut request, _) = s.accept_bi().await?;
     let mut buf = [0; 5];
     request.read_exact(&mut buf).await?;
     assert_eq!(&buf, b"first");

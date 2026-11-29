@@ -4,6 +4,8 @@ use tokio::sync::{Mutex, OnceCell, SetOnce};
 use tracing::{Instrument, instrument};
 
 use super::EndClient;
+#[cfg(feature = "sunnyquic-noq")]
+use tracing::{debug, warn};
 use tracing::{error, info};
 
 use crate::{
@@ -100,6 +102,18 @@ impl SunnyQuicClient {
             .await?;
         let conn = QuicClient::connect(end, addr, &self.config.server_name).await?;
 
+        #[cfg(feature = "sunnyquic-noq")]
+        if !self.config.extra_paths.is_empty() {
+            tokio::spawn(
+                add_extra_paths(
+                    conn.clone(),
+                    self.config.extra_paths.clone(),
+                    self.addr_resolver.clone(),
+                )
+                .in_current_span(),
+            );
+        }
+
         let conn = SQConn::new(conn, SetOnce::new());
 
         let username = self.config.username.clone();
@@ -150,6 +164,61 @@ impl SunnyQuicClient {
             *quic_conn = Some(self.get_conn().await?);
         }
         Ok(quic_conn.as_ref().unwrap().clone())
+    }
+}
+
+#[cfg(feature = "sunnyquic-noq")]
+async fn add_extra_paths(
+    conn: super::Connection,
+    paths: Vec<crate::config::QuicPath>,
+    resolver: Arc<dyn DnsService>,
+) {
+    if let Err(err) = conn.authenticated().await {
+        debug!(event = "quic:path_add_failed", %err, "handshake failed");
+        return;
+    }
+    if !conn.is_multipath_enabled() {
+        warn!(
+            event = "quic:multipath_unavailable",
+            "peer did not negotiate multipath"
+        );
+        return;
+    }
+
+    for ((index, &local), path) in conn.bound_addrs().iter().enumerate().skip(1).zip(paths) {
+        let strategy = conn.path_dns_strategy(index);
+        let conn = conn.clone();
+        let resolver = resolver.clone();
+        tokio::spawn(
+            async move {
+                let remote =
+                    match crate::dns::resolve_destination(&*resolver, &path.addr, strategy.as_ref())
+                        .await
+                    {
+                        Ok(remote) => remote,
+                        Err(err) => {
+                            warn!(event = "quic:path_add_failed", remote = %path.addr, %err, "resolving extra path failed");
+                            return;
+                        }
+                    };
+                for attempt in 1..=5 {
+                    match conn.add_path(local, remote).await {
+                        Ok(()) => {
+                            debug!(event = "quic:path_added", %local, %remote, "added multipath path");
+                            break;
+                        }
+                        Err(err) if attempt == 5 => {
+                            warn!(event = "quic:path_add_failed", %local, %remote, %err, "failed to add multipath path");
+                        }
+                        Err(err) => {
+                            debug!(event = "quic:path_add_retried", %local, %remote, %err, "retrying multipath path");
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        }
+                    }
+                }
+            }
+            .in_current_span(),
+        );
     }
 }
 
