@@ -74,3 +74,34 @@ The threshold only applies when `mtu-discovery` is enabled (the default).
 `blackhole-detection` controls whether detection resets the discovered MTU to
 `min-mtu`. With that setting disabled (the default), detection keeps the current
 MTU and still starts the cooldown before another MTU discovery run.
+
+## SunnyQUIC multipath sockets
+
+With the `sunnyquic-noq` backend, a server can listen on several UDP ports
+for one QUIC connection. Add the other listeners to the SunnyQUIC inbound:
+
+```yaml
+bind-addr: "0.0.0.0:1443"
+extra-bind-addrs: ["0.0.0.0:8443"]
+```
+
+The client creates a separate UDP socket for every extra path.
+
+```yaml
+addr: "server.example:1443"
+extra-paths:
+  - "server.example:8443"
+  - bind-addr: "0.0.0.0:0"
+    addr: "server.example:1443"
+  - bind-addr: "0.0.0.0:50001"
+    addr: "server.example:8443"
+```
+
+The first entry inherits the outbound address or device binding and gets an
+OS-assigned local port. The second explicitly requests an OS-assigned port on
+`0.0.0.0`, and the third binds port 50001. Each mapping requires a remote
+`addr`. Set `bind-addr` to override the outbound binding with a local socket
+address or device name. Extra sockets inherit the outbound firewall mark and
+Android socket protection.
+Multipath must be negotiated for extra paths to carry data. Each validated
+extra path opens as available.

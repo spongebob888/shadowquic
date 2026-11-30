@@ -4,12 +4,14 @@ use tokio::sync::{Mutex, OnceCell, SetOnce};
 use tracing::{Instrument, instrument};
 
 use super::EndClient;
+#[cfg(feature = "sunnyquic-noq")]
+use tracing::{debug, warn};
 use tracing::{error, info};
 
 use crate::{
     Outbound,
-    config::{AuthUser, SunnyQuicClientCfg},
-    dns::ResolverManager,
+    config::{AuthUser, Interface, SunnyQuicClientCfg},
+    dns::{DnsService, ResolverManager},
     error::SError,
     msgs::squic::{SQExtError, UserStats},
     quic::{QuicClient, QuicConnection},
@@ -26,12 +28,44 @@ use crate::squic::{SQConn, handle_udp_packet_recv};
 
 pub type SunnyQuicConn = SQClientConn<<EndClient as QuicClient>::C>;
 
+pub(super) fn client_socket_factories(
+    cfg: &SunnyQuicClientCfg,
+    resolver: Arc<dyn DnsService>,
+    try_dual_stack: bool,
+) -> Vec<Arc<dyn SocketFactory>> {
+    let primary = UdpSocketFactory {
+        addr: cfg.addr.clone(),
+        interface: cfg.socket_opt.bind_interface.clone(),
+        fw_mark: cfg.socket_opt.fw_mark,
+        protect_path: cfg.protect_path.clone(),
+        try_dual_stack,
+        resolver,
+    };
+    let mut factories: Vec<Arc<dyn SocketFactory>> = vec![Arc::new(primary.clone())];
+    let default_binding = primary.interface.clone().map(|binding| match binding {
+        Interface::Address(mut addr) => {
+            addr.set_port(0);
+            Interface::Address(addr)
+        }
+        binding => binding,
+    });
+    for path in &cfg.extra_paths {
+        factories.push(Arc::new(UdpSocketFactory {
+            addr: path.addr.to_string(),
+            interface: path.bind_addr.clone().or_else(|| default_binding.clone()),
+            ..primary.clone()
+        }));
+    }
+    factories
+}
+
 pub struct SunnyQuicClient {
     pub quic_conn: Mutex<Option<SunnyQuicConn>>,
     pub config: SunnyQuicClientCfg,
     pub quic_end: OnceCell<EndClient>,
     pub addr_resolver: Arc<dyn crate::dns::DnsService>,
-    pub socket_factory: Arc<dyn SocketFactory>,
+    // Each path has one SocketFactory
+    pub socket_factory: Vec<Arc<dyn SocketFactory>>,
 }
 impl SunnyQuicClient {
     pub fn new(cfg: SunnyQuicClientCfg, resolver_manager: Arc<ResolverManager>) -> Self {
@@ -45,23 +79,17 @@ impl SunnyQuicClient {
         let addr_resolver = resolver_manager
             .resolver(&tag)
             .unwrap_or_else(|| panic!("dns resolver not found: {}", tag));
+        let factories = client_socket_factories(&cfg, addr_resolver.clone(), false);
         Self {
             quic_conn: Mutex::new(None),
             quic_end: OnceCell::new(),
-            socket_factory: Arc::new(UdpSocketFactory {
-                addr: cfg.addr.clone(),
-                interface: cfg.socket_opt.bind_interface.clone(),
-                fw_mark: cfg.socket_opt.fw_mark,
-                protect_path: cfg.protect_path.clone(),
-                try_dual_stack: true,
-                resolver: addr_resolver.clone(),
-            }),
+            socket_factory: factories,
             addr_resolver,
             config: cfg,
         }
     }
     pub async fn init_endpoint(&self) -> Result<EndClient, SError> {
-        EndClient::new_with_socket_factory(&self.config, self.socket_factory.clone()).await
+        EndClient::new_with_socket_factories(&self.config, &self.socket_factory).await
     }
 
     pub async fn get_conn(&self) -> Result<SunnyQuicConn, SError> {
@@ -73,6 +101,18 @@ impl SunnyQuicClient {
             .get_or_try_init(|| self.init_endpoint())
             .await?;
         let conn = QuicClient::connect(end, addr, &self.config.server_name).await?;
+
+        #[cfg(feature = "sunnyquic-noq")]
+        if !self.config.extra_paths.is_empty() {
+            tokio::spawn(
+                add_extra_paths(
+                    conn.clone(),
+                    self.config.extra_paths.clone(),
+                    self.addr_resolver.clone(),
+                )
+                .in_current_span(),
+            );
+        }
 
         let conn = SQConn::new(conn, SetOnce::new());
 
@@ -124,6 +164,61 @@ impl SunnyQuicClient {
             *quic_conn = Some(self.get_conn().await?);
         }
         Ok(quic_conn.as_ref().unwrap().clone())
+    }
+}
+
+#[cfg(feature = "sunnyquic-noq")]
+async fn add_extra_paths(
+    conn: super::Connection,
+    paths: Vec<crate::config::QuicPath>,
+    resolver: Arc<dyn DnsService>,
+) {
+    if let Err(err) = conn.authenticated().await {
+        debug!(event = "quic:path_add_failed", %err, "handshake failed");
+        return;
+    }
+    if !conn.is_multipath_enabled() {
+        warn!(
+            event = "quic:multipath_unavailable",
+            "peer did not negotiate multipath"
+        );
+        return;
+    }
+
+    for ((index, &local), path) in conn.bound_addrs().iter().enumerate().skip(1).zip(paths) {
+        let strategy = conn.path_dns_strategy(index);
+        let conn = conn.clone();
+        let resolver = resolver.clone();
+        tokio::spawn(
+            async move {
+                let remote =
+                    match crate::dns::resolve_destination(&*resolver, &path.addr, strategy.as_ref())
+                        .await
+                    {
+                        Ok(remote) => remote,
+                        Err(err) => {
+                            warn!(event = "quic:path_add_failed", remote = %path.addr, %err, "resolving extra path failed");
+                            return;
+                        }
+                    };
+                for attempt in 1..=5 {
+                    match conn.add_path(local, remote).await {
+                        Ok(()) => {
+                            debug!(event = "quic:path_added", %local, %remote, "added multipath path");
+                            break;
+                        }
+                        Err(err) if attempt == 5 => {
+                            warn!(event = "quic:path_add_failed", %local, %remote, %err, "failed to add multipath path");
+                        }
+                        Err(err) => {
+                            debug!(event = "quic:path_add_retried", %local, %remote, %err, "retrying multipath path");
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        }
+                    }
+                }
+            }
+            .in_current_span(),
+        );
     }
 }
 

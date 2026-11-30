@@ -6,6 +6,42 @@ use super::socks5::{
 use std::io::Cursor;
 use std::net::ToSocketAddrs;
 
+#[test]
+fn deserialize_socksaddr_from_yaml() {
+    for (input, expected) in [
+        (
+            "'127.0.0.1:8080'",
+            SocksAddr {
+                addr: AddrOrDomain::V4([127, 0, 0, 1]),
+                port: 8080,
+            },
+        ),
+        (
+            "'[::1]:443'",
+            SocksAddr {
+                addr: AddrOrDomain::V6(std::net::Ipv6Addr::LOCALHOST.octets()),
+                port: 443,
+            },
+        ),
+        (
+            "example.com:1234",
+            SocksAddr::from_domain("example.com".into(), 1234),
+        ),
+    ] {
+        assert_eq!(
+            serde_saphyr::from_str::<SocksAddr>(input).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn deserialize_socksaddr_rejects_invalid_port() {
+    for input in ["example.com", "example.com:abc", "example.com:65536"] {
+        assert!(serde_saphyr::from_str::<SocksAddr>(input).is_err());
+    }
+}
+
 #[tokio::test]
 async fn test_socksaddr_ipv4_encode_decode() {
     let addr = SocksAddr {

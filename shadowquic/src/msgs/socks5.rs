@@ -5,6 +5,7 @@ use std::{
     vec,
 };
 
+use serde::{Deserialize, Deserializer};
 use shadowquic_macros::{SDecode, SEncode};
 
 use super::{SDecode, SEncode};
@@ -165,6 +166,15 @@ impl FromStr for SocksAddr {
         }
     }
 }
+
+impl<'de> Deserialize<'de> for SocksAddr {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 impl fmt::Display for SocksAddr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         if let AddrOrDomain::V6(_) = self.addr {

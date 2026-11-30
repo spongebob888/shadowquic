@@ -1,6 +1,6 @@
 use fast_socks5::client::{Config, Socks5Stream};
 use shadowquic::config::{
-    AuthUser, CongestionControl, SocksServerCfg, SunnyQuicClientCfg, SunnyQuicServerCfg,
+    AuthUser, CongestionControl, QuicPath, SocksServerCfg, SunnyQuicClientCfg, SunnyQuicServerCfg,
     default_initial_mtu,
 };
 use shadowquic::sunnyquic::inbound::SunnyQuicServer;
@@ -105,7 +105,10 @@ async fn test_shadowquic() {
             congestion_control: CongestionControl::Bbr,
             zero_rtt: true,
             over_stream: true,
-            extra_paths: vec!["[::1]:4444".into()],
+            extra_paths: vec![QuicPath {
+                addr: "[::1]:4444".parse().unwrap(),
+                bind_addr: None,
+            }],
             cert_path: Some("./assets/certs/MyCA.pem".into()),
             ..Default::default()
         },
