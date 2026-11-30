@@ -3,10 +3,7 @@
 //! It contains an optional authentication feature for sunnyquic only
 
 use std::{
-    collections::{
-        HashMap,
-        hash_map::{self, Entry},
-    },
+    collections::{HashMap, hash_map::Entry},
     io::Cursor,
     mem::replace,
     ops::Deref,
@@ -394,62 +391,123 @@ impl IDStore {
             None => Ok(()),
         }
     }
+    /// Registers `val` as the socket for `id`, or reports that another
+    /// association got there first.
+    ///
+    /// The outcome is explicit because it decides ownership: only an association
+    /// whose socket the store now maps the id to may remove that mapping on
+    /// teardown. Reporting a conflict as success would let the second association
+    /// delete the first one's mapping when it ends.
+    ///
+    /// Handing the datagrams that arrived before the control header back to the
+    /// caller keeps them out of the lock: the flush talks to a consumer that can be
+    /// slow, and holding `inner` across it would stall every other id here.
+    async fn register_socket(
+        &self,
+        id: u16,
+        val: (Arc<dyn UdpSend>, SocksAddr),
+    ) -> SResult<Registration> {
+        // Collected under the lock and flushed after it is released: the flush
+        // talks to the local consumer, another task that can be slow, so holding
+        // `inner` across it would stall every other id on this connection.
+        let prelude = {
+            let mut h = self.inner.write().await;
+            trace!(
+                event = "squic:receive_socket_count",
+                "receiving side alive socket number: {}",
+                h.len()
+            );
+            match h.get_mut(&id) {
+                Some(s) => match s {
+                    Ok(_) => {
+                        error!(
+                            event = "squic:context_id_conflict",
+                            "id:{} already exists", id
+                        );
+                        return Ok(Registration::Conflict);
+                    }
+                    Err(_) => {
+                        let notify = replace(s, Ok(val));
+                        match notify {
+                            Ok(_) => {
+                                panic!("should be notify"); // should never happen
+                            }
+                            Err(n) => {
+                                n.notify.send(()).unwrap_or_else(|_| {
+                                    debug!(
+                                        event = "squic:context_subscriber_missing",
+                                        "id:{} notifier without subscriber", id
+                                    )
+                                });
+                                event!(
+                                    Level::TRACE,
+                                    event = "squic:context_notified",
+                                    "notify socket id:{}",
+                                    id
+                                );
+                                n.buffer
+                            }
+                        }
+                    }
+                },
+                None => {
+                    h.insert(id, Ok(val));
+                    Vec::new()
+                }
+            }
+        };
+        Ok(Registration::Owned(prelude))
+    }
+}
+
+/// What a registration did, which decides who may remove the store entry.
+enum Registration {
+    /// The store now maps `id` to this association's socket. Carries the
+    /// datagrams that arrived before the control header, for the caller to flush.
+    Owned(Vec<Bytes>),
+    /// Another association owns `id`; this one must leave the mapping alone.
+    Conflict,
+}
+
+#[cfg(test)]
+impl IDStore {
+    /// Registration plus flush in one call, for tests that only need a registered
+    /// id. The receive path performs the two steps around its own bookkeeping
+    /// instead, so a cancelled flush cannot strand the id.
     async fn store_socket_with_prelude(
         &self,
         id: u16,
         val: (Arc<dyn UdpSend>, SocksAddr),
     ) -> SResult<()> {
-        let mut h = self.inner.write().await;
-        trace!(
-            event = "squic:receive_socket_count",
-            "receiving side alive socket number: {}",
-            h.len()
-        );
-        let r = h.get_mut(&id);
-        if let Some(s) = r {
-            match s {
-                Ok(_) => {
-                    error!(
-                        event = "squic:context_id_conflict",
-                        "id:{} already exists", id
-                    );
-                }
-                Err(_) => {
-                    let (socket, addr) = val.clone();
-                    let notify = replace(s, Ok(val));
-                    // Do not drop here, socket may be release
-                    // too early and udp packet order may be changed
-                    // drop(h);
-                    //let _ = notify.map_err(|x| x.notify_one());
-                    match notify {
-                        Ok(_) => {
-                            panic!("should be notify"); // should never happen
-                        }
-                        Err(n) => {
-                            for bytes in n.buffer {
-                                socket.send_to(bytes, addr.clone()).await?;
-                            }
-
-                            n.notify.send(()).unwrap_or_else(|_| {
-                                debug!(
-                                    event = "squic:context_subscriber_missing",
-                                    "id:{} notifier without subscriber", id
-                                )
-                            });
-                            event!(
-                                Level::TRACE,
-                                event = "squic:context_notified",
-                                "notify socket id:{}",
-                                id
-                            );
-                        }
-                    }
-                }
-            }
-        } else {
-            h.insert(id, Ok(val));
-        }
+        let Registration::Owned(prelude) = self.register_socket(id, val.clone()).await? else {
+            return Ok(());
+        };
+        flush_prelude(val.0, val.1, id, prelude).await;
         Ok(())
+    }
+}
+
+/// Hands a registered id's early datagrams to its consumer.
+///
+/// A failed send loses that datagram — these arrived before the association did,
+/// and UDP has no way to wait for it — but never fails the registration. The flush
+/// runs in the association's own task and not under the store lock, so a consumer
+/// that stopped draining stalls this association only.
+///
+/// It suspends, so it can be cancelled mid-way: the caller records the id before
+/// calling this, and a cancellation here therefore only loses datagrams. The store
+/// entry is already the association's, so its teardown still removes it.
+async fn flush_prelude(socket: Arc<dyn UdpSend>, addr: SocksAddr, id: u16, prelude: Vec<Bytes>) {
+    for bytes in prelude {
+        // Blocking on purpose: this is the association's first data, and
+        // `try_send_to` reports busy on a full budget even when the channel is
+        // empty, which would drop it for no reason.
+        if let Err(e) = socket.send_to(bytes, addr.clone()).await {
+            debug!(
+                event = "squic:datagram_dropped",
+                context_id = id, %e, "dropping buffered udp datagram"
+            );
+        }
     }
 }
 
@@ -515,13 +573,27 @@ impl AssociateRecvSession {
         dst: SocksAddr,
         socks: AnyUdpSend,
     ) -> SResult<()> {
-        if let hash_map::Entry::Vacant(e) = self.id_map.entry(id) {
-            self.id_store
-                .store_socket_with_prelude(id, (socks, dst.clone()))
-                .await?;
-            debug!(event = "squic:receive_context_id_created", context_id = id, dst = %dst, "recv session insert");
-            e.insert(dst);
+        if self.id_map.contains_key(&id) {
+            return Ok(());
         }
+        let Registration::Owned(prelude) = self
+            .id_store
+            .register_socket(id, (socks.clone(), dst.clone()))
+            .await?
+        else {
+            // Another association already owns this id — a peer reusing an id it
+            // has a socket for. The store keeps that association's socket, so this
+            // one must not claim the id or remove it on teardown.
+            return Ok(());
+        };
+        // Claim the id once the store maps it to this association's socket, and
+        // before the only suspension point left. Neither `register_socket`'s store
+        // write nor this insert yields, so a cancellation cannot land between them;
+        // one that lands in the flush below still leaves teardown able to remove
+        // what it owns.
+        self.id_map.insert(id, dst.clone());
+        debug!(event = "squic:receive_context_id_created", context_id = id, dst = %dst, "recv session insert");
+        flush_prelude(socks, dst, id, prelude).await;
         Ok(())
     }
 }
@@ -1005,6 +1077,169 @@ mod udp_receive_tests {
             waited < Duration::from_millis(500),
             "delivery waited {waited:?} for a stalled consumer"
         );
+    }
+
+    /// A second association that learns an id the store already maps must not take
+    /// ownership of it: teardown removes what an association claims, so claiming a
+    /// conflict would delete the first association's mapping when the second one
+    /// ends.
+    #[tokio::test]
+    async fn a_conflicting_association_does_not_remove_the_owner() {
+        let store = store();
+        let (owner_tx, _owner_rx) = mpsc::unbounded_channel();
+        let mut owner = AssociateRecvSession {
+            id_store: store.clone(),
+            id_map: Default::default(),
+        };
+        owner
+            .store_socket(7, test_addr(), Arc::new(LiveSend(owner_tx)))
+            .await
+            .unwrap();
+
+        // A peer reusing an id it already has a socket for.
+        let (other_tx, _other_rx) = mpsc::unbounded_channel();
+        let mut other = AssociateRecvSession {
+            id_store: store.clone(),
+            id_map: Default::default(),
+        };
+        other
+            .store_socket(7, test_addr(), Arc::new(LiveSend(other_tx)))
+            .await
+            .expect("a conflicting id must not fail the registration");
+        assert!(
+            other.id_map.is_empty(),
+            "the second association must not claim an id it does not own"
+        );
+
+        // Its teardown must leave the store alone.
+        drop(other);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            store.inner.read().await.contains_key(&7),
+            "the owner's mapping must survive the conflicting association's teardown"
+        );
+
+        // The owner still removes its own.
+        drop(owner);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while store.inner.read().await.contains_key(&7) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the owner's teardown must remove its id");
+    }
+
+    /// A sender whose send fails, i.e. the local socket rejected the datagram.
+    struct FailingSend;
+
+    #[async_trait::async_trait]
+    impl UdpSend for FailingSend {
+        async fn send_to(&self, _buf: Bytes, _addr: SocksAddr) -> SResult<usize> {
+            Err(SError::ChannelError(
+                "local socket rejected the datagram".into(),
+            ))
+        }
+    }
+
+    /// A prelude datagram the consumer rejects must not fail the registration:
+    /// failing it would leave the id in the store while the association never
+    /// learns of it, so its teardown would never remove it.
+    #[tokio::test]
+    async fn a_rejected_prelude_still_registers_the_id() {
+        let store = store();
+        // A datagram arrived before its control header, so the id is pending with
+        // one buffered packet for the flush to try.
+        store
+            .feed_datagram(7, Bytes::from_static(b"early"))
+            .await
+            .unwrap();
+
+        let mut session = AssociateRecvSession {
+            id_store: store.clone(),
+            id_map: Default::default(),
+        };
+        session
+            .store_socket(7, test_addr(), Arc::new(FailingSend))
+            .await
+            .expect("a rejected prelude datagram must not fail the registration");
+        assert!(
+            matches!(store.inner.read().await.get(&7), Some(Ok(_))),
+            "the id should be registered"
+        );
+
+        // The association ends, and it must take its id with it.
+        drop(session);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while store.inner.read().await.contains_key(&7) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the association teardown must remove its registered id");
+    }
+
+    /// A sender whose `send_to` parks, so a flush can be caught in progress and
+    /// cancelled. The prelude flush sends blocking: `try_send_to` only polls once
+    /// and would report busy, not park.
+    struct HangingSend {
+        entered: mpsc::UnboundedSender<()>,
+    }
+
+    #[async_trait::async_trait]
+    impl UdpSend for HangingSend {
+        async fn send_to(&self, _buf: Bytes, _addr: SocksAddr) -> SResult<usize> {
+            let _ = self.entered.send(());
+            std::future::pending().await
+        }
+    }
+
+    /// Cancelling the flush must not strand the id.
+    ///
+    /// The association claims an id once the store maps it to its socket and before
+    /// the flush, so a registration cut off mid-flush still leaves a teardown that
+    /// removes the store entry. Claiming it after the flush would leak one id per
+    /// cancelled registration for the life of the connection.
+    #[tokio::test]
+    async fn a_cancelled_registration_leaves_no_stranded_id() {
+        let store = store();
+        // A datagram arrived before its control header, so the id is pending and
+        // its registration will have something to flush.
+        store
+            .feed_datagram(7, Bytes::from_static(b"early"))
+            .await
+            .unwrap();
+
+        let (entered, mut entered_rx) = mpsc::unbounded_channel();
+        let mut session = AssociateRecvSession {
+            id_store: store.clone(),
+            id_map: Default::default(),
+        };
+        let registering = tokio::spawn(async move {
+            let _ = session
+                .store_socket(7, test_addr(), Arc::new(HangingSend { entered }))
+                .await;
+        });
+
+        // Once the flush is under way, cut the registration off.
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("the registration must reach the flush")
+            .expect("the flush must use the sender");
+        registering.abort();
+        assert!(
+            registering.await.is_err(),
+            "the registration must have been cancelled mid-flush"
+        );
+
+        // Dropping the session spawns the teardown that removes its ids.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while store.inner.read().await.contains_key(&7) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a cancelled registration must not strand its id");
     }
 
     #[tokio::test]
