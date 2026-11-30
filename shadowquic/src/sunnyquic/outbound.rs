@@ -314,13 +314,27 @@ impl Outbound for SunnyQuicClient {
             .map_err(std::io::Error::from)??;
 
         let over_stream = self.config.over_stream;
-        outbound::handle_request(
+        let sq_conn = conn.sq_conn.clone();
+        match outbound::dispatch(
             req,
-            conn.sq_conn,
+            sq_conn.clone(),
             over_stream,
             self.config.half_close_timeout,
         )
-        .await?;
-        Ok(())
+        .await?
+        {
+            // The relay runs here, in the task that accepted the request, so the
+            // session ends when this task is aborted with its inbound.
+            outbound::Dispatch::Sent(relay) => relay.await,
+            outbound::Dispatch::Wedged => {
+                // Drop the connection this dispatch gave up on, so the next
+                // request dials a new one.
+                outbound::evict_if_same(&mut *self.quic_conn.lock().await, &sq_conn, |c| {
+                    &c.sq_conn
+                });
+                Err(SError::OutboundUnavailable)
+            }
+            outbound::Dispatch::StillActive => Err(SError::OutboundUnavailable),
+        }
     }
 }
