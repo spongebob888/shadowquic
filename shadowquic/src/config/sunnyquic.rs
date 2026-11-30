@@ -259,8 +259,8 @@ pub struct SunnyQuicClientCfg {
     ///   - bind-addr: "192.168,1.122:5678"
     ///     addr: "199.109.100.100:443"
     ///   - bind-addr: "192.168,1.122:0"
-    ///     addr: "199.109.100.100:444" # if server has multiple bind listeners, you can add path to
-    ///     it
+    ///     addr: "199.109.100.100:444" # if server has multiple bind listeners,
+    ///                                 # you can add path to it
     /// ```
     #[serde(default)]
     pub extra_paths: Vec<QuicPath>,
