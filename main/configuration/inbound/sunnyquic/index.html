@@ -743,6 +743,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#extra-bind-addrs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extra-bind-addrs</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#users" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1622,6 +1633,8 @@
       
         
       
+        
+      
     
     
     
@@ -1982,6 +1995,33 @@
     
   
   Port hopping
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../shared/quicpath/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quic path
 
     
   </span>
@@ -2417,6 +2457,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#extra-bind-addrs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extra-bind-addrs</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#users" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2695,6 +2746,13 @@ global default.</p>
 <li><strong>Required:</strong> <strong>yes</strong></li>
 </ul>
 <p>Binding address. e.g. <code>0.0.0.0:443</code>, <code>[::1]:443</code></p>
+<h3 id="extra-bind-addrs"><code>extra-bind-addrs</code><a class="headerlink" href="#extra-bind-addrs" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Type:</strong> list of <code>SocketAddr</code></li>
+<li><strong>Required:</strong> no</li>
+<li><strong>Default:</strong> <em>(type default)</em></li>
+</ul>
+<p>Additional UDP listeners on the same noq endpoint.</p>
 <h3 id="users"><code>users</code><a class="headerlink" href="#users" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Type:</strong> list of <a href="../../shared/authuser/"><code>AuthUser</code></a></li>

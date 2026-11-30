@@ -1688,6 +1688,8 @@
       
         
       
+        
+      
     
     
     
@@ -2048,6 +2050,33 @@
     
   
   Port hopping
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../shared/quicpath/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quic path
 
     
   </span>
@@ -2833,14 +2862,14 @@
 <p>Shadowquic server address. example: <code>127.0.0.0.1:443</code>, <code>www.server.com:443</code>, <code>[ff::f1]:4443</code></p>
 <h3 id="extra-paths"><code>extra-paths</code><a class="headerlink" href="#extra-paths" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Type:</strong> list of <code>string</code></li>
+<li><strong>Type:</strong> list of <a href="../../shared/quicpath/"><code>QuicPath</code></a></li>
 <li><strong>Required:</strong> no</li>
 <li><strong>Default:</strong> <em>(type default)</em></li>
 </ul>
 <p>Additional paths for multipath quic
 IPV4 or IPv6 path are all fine.
-Right now only one path is used to sending data, the rest paths are backup paths.
-See https://github.com/n0-computer/quinn/issues/389 for more details.</p>
+The noq backend opens extra paths as available. Once validated, they
+can carry stream data alongside the initial path when it is busy.</p>
 <p>It's recommended to use IPV4 and IPV6 path together for dual stack network.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">extra-paths</span><span class="p">:</span>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">&quot;[12:ff::ff]:1089&quot;</span>
