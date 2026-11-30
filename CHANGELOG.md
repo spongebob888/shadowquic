@@ -5,6 +5,34 @@ Git tags and commits; dates are the dates of the tagged commits. Routine version
 bumps, formatting, and dependency updates are omitted unless they affect behavior.
 Version links compare each release with the preceding tag.
 
+## [0.4.15](https://github.com/spongebob888/shadowquic/compare/v0.4.14...v0.4.15) - 2026-12-01
+
+### Added
+
+- SunnyQUIC multipath support with the noq backend. Clients can configure
+  `extra-paths` with a UDP socket per path, and servers can listen on additional
+  UDP addresses via `extra-bind-addrs`. See the
+  [multipath configuration guide](document/transport-limits.md#sunnyquic-multipath-sockets).
+
+### Changed
+
+- Log accepted connections at debug level.
+- Deprecate `QuicClient::new` in favor of `new_with_socket_factory` or
+  `new_with_socket_factories`.
+
+### Fixed
+
+- Run ShadowQUIC and SunnyQUIC server handshakes concurrently so a slow handshake
+  does not delay other connections.
+- Wait for the complete ShadowQUIC ClientHello before authenticating 0-RTT
+  connections, including when it spans multiple QUIC packets.
+- Handle non-UTF-8 domain names without panicking and return errors when a SOCKS
+  UDP relay address cannot be resolved.
+- Support Windows interface aliases and allow socket binding on IPv4-only or
+  IPv6-only adapters.
+- Report sent and lost packets, primary-path round-trip time, and MTU for
+  SunnyQUIC connections using noq.
+
 ## [0.4.14](https://github.com/spongebob888/shadowquic/compare/v0.4.13...v0.4.14) - 2026-11-26
 
 ### Added
