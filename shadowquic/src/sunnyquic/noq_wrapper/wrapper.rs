@@ -1,3 +1,4 @@
+use crate::msgs::squic::ConnStats;
 use std::{io, net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 use tracing::Instrument;
 
@@ -265,6 +266,16 @@ impl QuicConnection for Connection {
     fn close(&self, error_code: u64, reason: &[u8]) {
         self.inner
             .close(VarInt::from_u64(error_code).unwrap(), reason);
+    }
+    fn get_conn_stats(&self) -> Option<ConnStats> {
+        let path_stats = self.path_stats(0u32.into())?;
+        let stats = self.stats();
+        Some(ConnStats {
+            lost_packets: stats.lost_packets,
+            sent_packets: stats.sent_packets,
+            rtt: path_stats.rtt.as_secs_f64() * 1000.0,
+            current_mtu: path_stats.current_mtu,
+        })
     }
 }
 
