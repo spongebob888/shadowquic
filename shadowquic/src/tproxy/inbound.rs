@@ -127,7 +127,6 @@ impl Inbound for TproxyServer {
                 // here; this only keeps every accepted socket behaving the same.
                 let _ = stream.set_nodelay(true);
 
-
                 let src_addr = Some(addr);
                 let orig_dst = stream.local_addr().map_err(|e| SError::SocksError(e.to_string()))?
                 .to_canonical();
@@ -139,7 +138,7 @@ impl Inbound for TproxyServer {
                     port: orig_dst.port(),
                 };
 
-                tracing::info!(req_id, src=%addr, dst=%dst,event = "tproxy:tcp_connection_started", "accepted tproxy tcp connection");
+                tracing::debug!(req_id, src=%addr, dst=%dst,event = "tproxy:tcp_connection_started", "accepted tproxy tcp connection");
                 ProxyRequest::Tcp(TcpSession {
                     stream: Box::new(stream),
                     dst,

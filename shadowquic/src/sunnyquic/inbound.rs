@@ -263,7 +263,7 @@ impl SunnyQuicServer {
         );
         span.record("id", sq_conn.inner.peer_id());
         span.in_scope(|| {
-            tracing::info!(
+            tracing::debug!(
                 event = "sunnyquic:connection_started",
                 "accepted sunnyquic connection"
             );

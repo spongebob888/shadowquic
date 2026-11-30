@@ -152,7 +152,7 @@ impl Inbound for MixedServer {
                     req_id = req_id,
                 );
                 span.in_scope(|| {
-                    tracing::info!(
+                    tracing::debug!(
                         event = "mixed:connection_started",
                         "accepted mixed connection"
                     );
