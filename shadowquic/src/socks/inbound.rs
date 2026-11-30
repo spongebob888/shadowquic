@@ -351,7 +351,7 @@ impl Inbound for SocksServer {
                 // ~0.4ms with it.
                 let _ = stream.set_nodelay(true);
                 span.in_scope(|| {
-                    tracing::info!(
+                    tracing::debug!(
                         event = "socks:connection_started",
                         "accepted socks connection"
                     );

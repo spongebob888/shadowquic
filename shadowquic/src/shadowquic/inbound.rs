@@ -253,7 +253,7 @@ impl ShadowQuicServer {
         span.record("id", sq_conn.inner.peer_id());
         span.record("user", tracing::field::display(user));
         span.in_scope(|| {
-            tracing::info!(
+            tracing::debug!(
                 event = "shadowquic:quic_connection_started",
                 "accepted shadowquic connection"
             );
