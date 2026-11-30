@@ -8,16 +8,16 @@ use std::{
 };
 
 use noq::{
-    PathId,
+    PathError, PathId,
     udp::{Transmit, UdpSocketState},
 };
 use shadowquic::{
     config::{Interface, QuicPath, SunnyQuicClientCfg, SunnyQuicServerCfg},
     dns::ResolverManager,
-    quic::{QuicClient, QuicConnection, QuicServer},
+    quic::{QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
     sunnyquic::{EndClient, EndServer, outbound::SunnyQuicClient},
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -69,7 +69,18 @@ async fn exercise(
     let local = c.bound_addrs()[1];
     c.handshake_confirmed().await?;
     assert!(c.path(1u32.into()).is_none());
-    c.add_path(local, secondary).await?;
+    let cid_exhausted = PathError::RemoteCidsExhausted.to_string();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match c.add_path(local, secondary).await {
+            Err(QuicErrorRepr::QuicConnection(message))
+                if message == cid_exhausted && Instant::now() < deadline =>
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+            result => break result,
+        }
+    }?;
     let second = c.path(1u32.into()).expect("extra path validated");
     let first = c.path(PathId::ZERO).unwrap();
     let server_primary = s.path(PathId::ZERO).unwrap().remote_address()?;
