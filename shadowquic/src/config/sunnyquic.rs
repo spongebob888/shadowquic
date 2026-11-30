@@ -247,6 +247,21 @@ pub struct SunnyQuicClientCfg {
     /// extra-paths:
     ///   - "[12:ff::ff]:1089"
     /// ```
+    ///
+    /// Each path will has a standalone socket. This can be alternative for port hoping
+    ///
+    /// Assigning a bind interface is also supported for a path
+    /// for link aggregation.
+    /// ```yaml
+    /// extra-paths:
+    ///   - bind-addr: "eth0"
+    ///     addr: "[12:ff::ff]:1089"
+    ///   - bind-addr: "192.168,1.122:5678"
+    ///     addr: "199.109.100.100:443"
+    ///   - bind-addr: "192.168,1.122:5678"
+    ///     addr: "199.109.100.100:444" # if server has multiple bind listeners, you can add path to
+    ///     it
+    /// ```
     #[serde(default)]
     pub extra_paths: Vec<QuicPath>,
     /// Maximum number of paths for multipath quic, 0 for disabling multipath
