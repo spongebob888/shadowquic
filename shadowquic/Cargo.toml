@@ -180,6 +180,10 @@ tokio = { version = "1.52.3", features = ["test-util"] }
 tempfile = "3"
 fast-socks5 = "1.0.0"
 rand = "0.10.1"
+# The leak repro drives ~1200 sessions whose peer never closes, so it holds one
+# socket per session for the run and raises the soft RLIMIT_NOFILE to the hard
+# limit, which needs setrlimit.
+libc = "0.2"
 
 [build-dependencies]
 cc = "1"
