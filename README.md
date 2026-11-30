@@ -10,6 +10,7 @@
  - [DNS services](./document/dns.md)
  - [TUN inbound](./document/tun.md)
  - [Dashboard](https://spongebob888.github.io/squirrelboard/)
+ - [Multipath(Sunnyquic Only)](https://spongebob888.github.io/shadowquic/main/configuration/outbound/sunnyquic/#extra-paths)
  - SNI camouflage with any domain (powered by [JLS](https://github.com/JimmyHuang454/JLS))
     - Anti-hijack
     - Resisting active detection
