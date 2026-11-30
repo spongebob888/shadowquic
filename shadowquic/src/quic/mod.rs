@@ -3,7 +3,12 @@ use std::{
     sync::Arc,
 };
 
-use crate::{Stoppable, error::SResult, msgs::squic::ConnStats, utils::socket_opt::SocketFactory};
+use crate::{
+    Stoppable,
+    error::{SError, SResult},
+    msgs::squic::ConnStats,
+    utils::socket_opt::SocketFactory,
+};
 use async_trait::async_trait;
 use bytes::Bytes;
 use thiserror::Error;
@@ -25,15 +30,31 @@ pub const MAX_DATAGRAM_WINDOW: u64 = MAX_WINDOW_BASE * 2;
 pub trait QuicClient: Send + Sync {
     type C: QuicConnection;
     type SC: Clone + Send + Sync + 'static;
+    #[deprecated = "use new_with_socket_factory or new_with_socket_factories instead"]
     async fn new(cfg: &Self::SC) -> SResult<Self>
     where
         Self: Sized;
+    async fn new_with_socket_factories(
+        cfg: &Self::SC,
+        socket_factories: &[Arc<dyn SocketFactory>],
+    ) -> SResult<Self>
+    where
+        Self: Sized,
+    {
+        let primary = socket_factories
+            .first()
+            .ok_or_else(|| SError::InvalidConfig("missing primary socket factory".into()))?;
+        Self::new_with_socket_factory(cfg, primary.clone()).await
+    }
     async fn new_with_socket_factory(
         cfg: &Self::SC,
         socket_factory: Arc<dyn SocketFactory>,
     ) -> SResult<Self>
     where
-        Self: Sized;
+        Self: Sized,
+    {
+        Self::new_with_socket_factories(cfg, &[socket_factory]).await
+    }
     async fn connect(&self, addr: SocketAddr, server_name: &str) -> Result<Self::C, QuicErrorRepr>;
     fn rebind(&self, _socket: UdpSocket) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -60,6 +81,16 @@ pub trait QuicConnection: Send + Sync + Clone + 'static {
     async fn accept_uni(&self) -> Result<(Self::RecvStream, u64), QuicErrorRepr>;
     async fn read_datagram(&self) -> Result<Bytes, QuicErrorRepr>;
     async fn send_datagram(&self, bytes: Bytes) -> Result<(), QuicErrorRepr>;
+    /// Open and validate a path through an existing local UDP socket.
+    async fn add_path(
+        &self,
+        _local_addr: SocketAddr,
+        _dst_addr: SocketAddr,
+    ) -> Result<(), QuicErrorRepr> {
+        Err(QuicErrorRepr::QuicIoError(
+            "this QUIC backend does not support adding paths".into(),
+        ))
+    }
     fn close(&self, error_code: u64, reason: &[u8]);
     fn close_reason(&self) -> Option<QuicErrorRepr>;
     fn remote_address(&self) -> SocketAddr;

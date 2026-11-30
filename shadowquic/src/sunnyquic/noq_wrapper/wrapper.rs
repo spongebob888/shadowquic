@@ -1,13 +1,10 @@
-use std::{
-    io,
-    net::{SocketAddr, ToSocketAddrs},
-    ops::Deref,
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 use tracing::Instrument;
 
-use super::brutal::BrutalConfig;
+use super::{
+    brutal::BrutalConfig,
+    multi_socket::{MultiSocket, socket_alias},
+};
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -36,23 +33,100 @@ use noq::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 
 use crate::{
     config::{
-        CipherSuitePreference, CongestionControl, SunnyQuicClientCfg, SunnyQuicServerCfg,
-        maybe_warn_cipher_suite_on_weak_arch, normalize_cipher_suite_preference,
+        CipherSuitePreference, CongestionControl, DnsStrategy, SunnyQuicClientCfg,
+        SunnyQuicServerCfg, maybe_warn_cipher_suite_on_weak_arch,
+        normalize_cipher_suite_preference,
     },
     error::{SError, SResult},
     quic::{MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
-    sunnyquic::dynamic_cert::DynamicCertResolver,
+    sunnyquic::{dynamic_cert::DynamicCertResolver, outbound::client_socket_factories},
     utils::socket_opt::SocketFactory,
 };
 
-pub type Connection = noq::Connection;
+#[derive(Clone, Debug)]
+pub struct Connection {
+    inner: noq::Connection,
+    sockets: Arc<LocalSockets>,
+}
+
+impl Deref for Connection {
+    type Target = noq::Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl Connection {
+    /// Actual UDP socket addresses, in the order supplied to the endpoint.
+    pub fn bound_addrs(&self) -> &[SocketAddr] {
+        &self.sockets.addrs
+    }
+
+    pub(in crate::sunnyquic) fn path_dns_strategy(
+        &self,
+        socket_index: usize,
+    ) -> Option<DnsStrategy> {
+        match self.sockets.families[socket_index] {
+            SocketFamily::V4 => Some(DnsStrategy::Ipv4Only),
+            SocketFamily::V6 => Some(DnsStrategy::Ipv6Only),
+            SocketFamily::Dual => None,
+        }
+    }
+}
 
 const ACCEPT_QUEUE_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 pub struct EndClient {
     inner: noq::Endpoint,
-    cfg: Arc<SunnyQuicClientCfg>,
+    zero_rtt: bool,
+    sockets: Arc<LocalSockets>,
+}
+
+#[derive(Debug, Default)]
+struct LocalSockets {
+    addrs: Vec<SocketAddr>,
+    families: Vec<SocketFamily>,
+}
+
+impl LocalSockets {
+    fn register(&mut self, socket: socket2::Socket) -> io::Result<UdpSocket> {
+        let addr = socket
+            .local_addr()?
+            .as_socket()
+            .ok_or_else(|| io::Error::other("expected an IP socket"))?;
+        self.families.push(SocketFamily::of(&socket, addr)?);
+        self.addrs.push(addr);
+        Ok(socket.into())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SocketFamily {
+    V4,
+    V6,
+    Dual,
+}
+
+impl SocketFamily {
+    fn of(socket: &socket2::Socket, addr: SocketAddr) -> io::Result<Self> {
+        Ok(if addr.ip().to_canonical().is_ipv4() {
+            Self::V4
+        } else if addr.ip().is_unspecified() && !socket.only_v6()? {
+            Self::Dual
+        } else {
+            Self::V6
+        })
+    }
+
+    fn supports(self, addr: SocketAddr) -> bool {
+        match self {
+            Self::V4 => addr.ip().to_canonical().is_ipv4(),
+            Self::V6 => addr.ip().to_canonical().is_ipv6(),
+            Self::Dual => true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -60,8 +134,16 @@ pub struct EndServer {
     inner: noq::Endpoint,
     cfg: Arc<ArcSwap<SunnyQuicServerCfg>>,
     crypto: Arc<ArcSwap<RustlsServerConfig>>,
-    accepted: Arc<Mutex<mpsc::Receiver<Result<Connection, QuicErrorRepr>>>>,
+    accepted: Arc<Mutex<mpsc::Receiver<Result<noq::Connection, QuicErrorRepr>>>>,
     _accept_task: Arc<JoinSet<()>>,
+    sockets: Arc<LocalSockets>,
+}
+
+impl EndServer {
+    /// Actual UDP listening addresses, including ports assigned by the OS.
+    pub fn bound_addrs(&self) -> &[SocketAddr] {
+        &self.sockets.addrs
+    }
 }
 
 impl Deref for EndServer {
@@ -84,14 +166,14 @@ impl QuicConnection for Connection {
         //     self.rtt(),
         //     self.stats().path.current_mtu,
         // );
-        let (send, recv) = self.open_bi().await?;
+        let (send, recv) = self.inner.open_bi().await?;
 
         let id = send.id().index();
         Ok((send, recv, id))
     }
 
     async fn accept_bi(&self) -> Result<(Self::SendStream, Self::RecvStream, u64), QuicErrorRepr> {
-        let (send, recv) = self.accept_bi().await?;
+        let (send, recv) = self.inner.accept_bi().await?;
 
         // let rate: f32 =
         //     (self.stats().path.lost_packets as f32) / ((self.stats().path.sent_packets + 1) as f32);
@@ -107,25 +189,25 @@ impl QuicConnection for Connection {
     }
 
     async fn open_uni(&self) -> Result<(Self::SendStream, u64), QuicErrorRepr> {
-        let send = self.open_uni().await?;
+        let send = self.inner.open_uni().await?;
         let id = send.id().index();
         Ok((send, id))
     }
 
     async fn accept_uni(&self) -> Result<(Self::RecvStream, u64), QuicErrorRepr> {
-        let recv = self.accept_uni().await?;
+        let recv = self.inner.accept_uni().await?;
         let id = recv.id().index();
         Ok((recv, id))
     }
 
     async fn read_datagram(&self) -> Result<Bytes, QuicErrorRepr> {
-        let bytes = self.read_datagram().await?;
+        let bytes = self.inner.read_datagram().await?;
         Ok(bytes)
     }
 
     async fn send_datagram(&self, bytes: Bytes) -> Result<(), QuicErrorRepr> {
         let len = bytes.len();
-        match self.send_datagram(bytes) {
+        match self.inner.send_datagram(bytes) {
             Ok(_) => (),
             Err(SendDatagramError::TooLarge) => warn!(
                 event = "sunnyquic:datagram_dropped",
@@ -138,8 +220,37 @@ impl QuicConnection for Connection {
         Ok(())
     }
 
+    async fn add_path(
+        &self,
+        local_addr: SocketAddr,
+        dst_addr: SocketAddr,
+    ) -> Result<(), QuicErrorRepr> {
+        let socket_index = self
+            .sockets
+            .addrs
+            .iter()
+            .position(|addr| *addr == local_addr)
+            .ok_or_else(|| {
+                QuicErrorRepr::QuicIoError(format!("no UDP socket bound to {local_addr}"))
+            })?;
+        if !self.sockets.families[socket_index].supports(dst_addr) {
+            return Err(QuicErrorRepr::QuicIoError(format!(
+                "UDP socket bound to {local_addr} cannot reach {dst_addr}"
+            )));
+        }
+
+        self.inner.authenticated().await?;
+        let alias = (self.sockets.addrs.len() > 1).then(|| socket_alias(socket_index));
+        let tuple = noq::FourTuple::new(dst_addr, alias);
+        self.inner
+            .open_path_ensure(tuple, Default::default())
+            .await
+            .map_err(|err| QuicErrorRepr::QuicConnection(err.to_string()))?;
+        Ok(())
+    }
+
     fn close_reason(&self) -> Option<QuicErrorRepr> {
-        self.close_reason().map(|x| x.into())
+        self.inner.close_reason().map(|x| x.into())
     }
     fn remote_address(&self) -> SocketAddr {
         // It may fail here if this path closed
@@ -152,7 +263,8 @@ impl QuicConnection for Connection {
         self.stable_id() as u64
     }
     fn close(&self, error_code: u64, reason: &[u8]) {
-        self.close(VarInt::from_u64(error_code).unwrap(), reason);
+        self.inner
+            .close(VarInt::from_u64(error_code).unwrap(), reason);
     }
     fn data_progress(&self) -> Option<u64> {
         let stats = self.stats();
@@ -180,28 +292,20 @@ impl QuicClient for EndClient {
             fake_ip: None,
             cache: Arc::new(crate::dns::DnsCache::default()),
         });
-        Self::new_with_socket_factory(
-            cfg,
-            Arc::new(crate::utils::socket_opt::UdpSocketFactory {
-                addr: cfg.addr.clone(),
-                interface: cfg.socket_opt.bind_interface.clone(),
-                fw_mark: cfg.socket_opt.fw_mark,
-                protect_path: cfg.protect_path.clone(),
-                try_dual_stack: true,
-                resolver,
-            }),
-        )
-        .await
+
+        let factories = client_socket_factories(cfg, resolver, false);
+        Self::new_with_socket_factories(cfg, &factories).await
     }
     async fn connect(&self, addr: SocketAddr, server_name: &str) -> Result<Self::C, QuicErrorRepr> {
+        if !self.sockets.families[0].supports(addr) {
+            return Err(QuicErrorRepr::QuicConnect(format!(
+                "primary UDP socket cannot reach address family of {addr}"
+            )));
+        }
         let conn = self.inner.connect(addr, server_name)?;
-        let mut accepted_0rtt = None;
-        let conn = if self.cfg.zero_rtt {
+        let conn = if self.zero_rtt {
             match conn.into_0rtt() {
                 Ok((x, accepted)) => {
-                    let _conn_clone = x.clone();
-                    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-                    accepted_0rtt = Some(rx);
                     tokio::spawn(
                         async move {
                             let accepted = accepted.await;
@@ -210,7 +314,6 @@ impl QuicClient for EndClient {
                                 accepted = %accepted,
                                 "zero rtt result"
                             );
-                            tx.send(()).unwrap_or(());
                         }
                         .in_current_span(),
                     );
@@ -237,94 +340,61 @@ impl QuicClient for EndClient {
             );
             x
         };
-        tokio::spawn(
-            add_extra_path(conn.clone(), self.cfg.extra_paths.clone(), accepted_0rtt)
-                .in_current_span(),
-        );
-        Ok(conn)
+        Ok(Connection {
+            inner: conn,
+            sockets: self.sockets.clone(),
+        })
     }
 
-    async fn new_with_socket_factory(
+    async fn new_with_socket_factories(
         cfg: &Self::SC,
-        socket_factory: Arc<dyn SocketFactory>,
+        socket_factories: &[Arc<dyn SocketFactory>],
     ) -> SResult<Self> {
-        let socket = socket_factory.create_socket().await.map_err(SError::Io)?;
-        let runtime =
-            noq::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-        let end = noq::Endpoint::new(
-            noq::EndpointConfig::default(),
-            None,
-            UdpSocket::from(socket),
-            runtime,
-        )?;
-        end.set_default_client_config(gen_client_cfg(cfg));
-        Ok(EndClient {
-            inner: end,
-            cfg: Arc::new(cfg.to_owned()),
-        })
+        let expected = cfg.extra_paths.len() + 1;
+        if socket_factories.len() != expected {
+            return Err(SError::InvalidConfig(format!(
+                "SunnyQUIC needs {expected} socket factories, got {}",
+                socket_factories.len(),
+            )));
+        }
+        let mut sockets = Vec::with_capacity(expected);
+        for factory in socket_factories {
+            sockets.push(factory.create_socket().await?);
+        }
+        Self::from_sockets(cfg, sockets)
     }
 
     type C = Connection;
 }
 
-async fn add_extra_path(
-    conn: Connection,
-    extra_paths: Vec<String>,
-    mut accepted_0rtt: Option<tokio::sync::oneshot::Receiver<()>>,
-) -> Result<(), QuicErrorRepr> {
-    for path in extra_paths {
-        let mut addrs_iter = path.to_socket_addrs().map_err(|e| {
-            QuicErrorRepr::QuicConnect(format!("invalid multipath address {}: {}", path, e))
-        })?;
-        let path_addr = addrs_iter.next().ok_or_else(|| {
-            QuicErrorRepr::QuicConnect(format!("no valid socket address found for {}", path))
-        })?;
-        // We must wait for server hello before knowning whether multipath is enabled
-        if let Some(x) = &mut accepted_0rtt {
-            let _ = x.await;
-        }
-        if !conn.is_multipath_enabled() {
-            warn!(
-                event = "quic:multipath_unavailable",
-                "multipath not enabled in quic connection, can't add path {}", path
-            );
-            break;
-        }
-        let conn = conn.clone();
-        let path = path.clone();
-        let fut = async move {
-            for ii in 0..5 {
-                let to_open = conn.open_path_ensure(path_addr, Default::default()).await;
-                match to_open {
-                    Ok(p) => {
-                        debug!(
-                            event = "quic:path_added",
-                            "added multipath path to {path}: {:?}",
-                            p.id()
-                        );
-                        break;
-                    }
-                    Err(e) => {
-                        if ii == 4 {
-                            warn!(
-                                event = "quic:path_add_failed",
-                                "failed to add multipath path {}: {e}", path
-                            );
-                            break;
-                        }
-                        debug!(
-                            event = "quic:path_add_retried",
-                            "failed to add multipath path {path}: {e}, try again"
-                        );
-
-                        tokio::time::sleep(Duration::from_millis(2000)).await;
-                    }
-                }
-            }
-        };
-        tokio::spawn(fut.in_current_span());
+impl EndClient {
+    fn from_sockets(cfg: &SunnyQuicClientCfg, sockets: Vec<socket2::Socket>) -> SResult<Self> {
+        let mut bindings = LocalSockets::default();
+        let sockets = sockets
+            .into_iter()
+            .map(|socket| bindings.register(socket))
+            .collect::<io::Result<Vec<_>>>()?;
+        let end = endpoint_with_sockets(sockets, None)?;
+        end.set_default_client_config(gen_client_cfg(cfg));
+        Ok(EndClient {
+            inner: end,
+            sockets: Arc::new(bindings),
+            zero_rtt: cfg.zero_rtt,
+        })
     }
-    Ok(())
+}
+
+fn endpoint_with_sockets(
+    mut sockets: Vec<UdpSocket>,
+    config: Option<noq::ServerConfig>,
+) -> io::Result<noq::Endpoint> {
+    let runtime =
+        noq::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+    if sockets.len() == 1 {
+        return noq::Endpoint::new(Default::default(), config, sockets.pop().unwrap(), runtime);
+    }
+    let socket = MultiSocket::new(sockets, runtime.as_ref())?;
+    noq::Endpoint::new_with_abstract_socket(Default::default(), config, Box::new(socket), runtime)
 }
 
 fn to_rustls_cipher_suite(suite: &CipherSuitePreference) -> rustls::SupportedCipherSuite {
@@ -463,7 +533,26 @@ impl QuicServer for EndServer {
         let mut crypto = gen_server_crypto(cfg)?;
         let config = gen_server_config(cfg, &mut crypto);
 
-        let endpoint = noq::Endpoint::server(config, cfg.bind_addr)?;
+        let mut sockets = Vec::new();
+        let mut bindings = LocalSockets::default();
+        for &addr in std::iter::once(&cfg.bind_addr).chain(&cfg.extra_bind_addrs) {
+            let socket = socket2::Socket::new(
+                socket2::Domain::for_address(addr),
+                socket2::Type::DGRAM,
+                Some(socket2::Protocol::UDP),
+            )?;
+            if let SocketAddr::V6(addr) = addr {
+                if addr.ip().is_unspecified() || addr.ip().to_ipv4_mapped().is_some() {
+                    let _ = socket.set_only_v6(false);
+                } else {
+                    // Winsock rejects IPv4 options on a socket bound to a specific IPv6 IP.
+                    socket.set_only_v6(true)?;
+                }
+            }
+            socket.bind(&addr.into())?;
+            sockets.push(bindings.register(socket)?);
+        }
+        let endpoint = endpoint_with_sockets(sockets, Some(config))?;
         let cfg = Arc::new(ArcSwap::from_pointee(cfg.clone()));
         let (sender, receiver) = mpsc::channel(ACCEPT_QUEUE_CAPACITY);
         let accept_endpoint = endpoint.clone();
@@ -488,6 +577,7 @@ impl QuicServer for EndServer {
         Ok(EndServer {
             inner: endpoint,
             cfg,
+            sockets: Arc::new(bindings),
             crypto: Arc::new(ArcSwap::new(crypto.into())),
             accepted: Arc::new(Mutex::new(receiver)),
             _accept_task: Arc::new(accept_task),
@@ -510,13 +600,17 @@ impl QuicServer for EndServer {
             .recv()
             .await
             .ok_or(QuicErrorRepr::QuicEndpointClosed)?
+            .map(|inner| Connection {
+                inner,
+                sockets: self.sockets.clone(),
+            })
     }
 }
 
 async fn accept_incoming(
     incoming: noq::Incoming,
     zero_rtt: bool,
-) -> Result<Connection, QuicErrorRepr> {
+) -> Result<noq::Connection, QuicErrorRepr> {
     let conn = incoming.accept()?;
     let connection = if zero_rtt {
         match conn.into_0rtt() {
@@ -666,5 +760,50 @@ impl From<noq::SendDatagramError> for QuicErrorRepr {
 impl From<rustls::Error> for SError {
     fn from(value: rustls::Error) -> Self {
         SError::RustlsError(value.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retry_uses_the_receiving_listener() {
+        let cfg = SunnyQuicServerCfg {
+            cert_path: "../assets/certs/localhost.crt".into(),
+            key_path: "../assets/certs/localhost.key".into(),
+            ..Default::default()
+        };
+        let mut crypto = gen_server_crypto(&cfg).unwrap();
+        let sockets = vec![
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+        ];
+        let addr = sockets[1].local_addr().unwrap();
+        let endpoint =
+            endpoint_with_sockets(sockets, Some(gen_server_config(&cfg, &mut crypto))).unwrap();
+        let client = crate::sunnyquic::outbound::SunnyQuicClient::new(
+            SunnyQuicClientCfg {
+                addr: addr.to_string(),
+                cert_path: Some("../assets/certs/MyCA.pem".into()),
+                ..Default::default()
+            },
+            Arc::new(crate::dns::ResolverManager::new()),
+        )
+        .init_endpoint()
+        .await
+        .unwrap();
+        let accept = async {
+            endpoint.accept().await.unwrap().retry().unwrap();
+            let retried = endpoint.accept().await.unwrap();
+            assert!(retried.remote_address_validated());
+            retried.await.unwrap()
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (client, _server) = tokio::join!(client.connect(addr, "localhost"), accept);
+            client.unwrap()
+        })
+        .await
+        .unwrap();
     }
 }

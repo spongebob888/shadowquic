@@ -1,15 +1,16 @@
 use std::{net::SocketAddr, path::PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::config::{
     AuthUser, BrutalParams, CipherSuitePreference, CongestionControl, DurationMs,
-    HasCipherSuitePreference, SocketOpt, default_alpn, default_congestion_control, default_gso,
-    default_half_close_timeout, default_inbound_max_streams, default_initial_mtu,
+    HasCipherSuitePreference, Interface, SocketOpt, default_alpn, default_congestion_control,
+    default_gso, default_half_close_timeout, default_inbound_max_streams, default_initial_mtu,
     default_keep_alive_interval, default_min_mtu, default_mtu_discovery,
     default_outbound_max_streams, default_over_stream, default_store_flush_interval,
     default_stream_receive_window, default_zero_rtt,
 };
+use crate::msgs::socks5::SocksAddr;
 
 pub(crate) fn default_multipath_num() -> u32 {
     12
@@ -43,6 +44,10 @@ pub struct SunnyQuicServerCfg {
     pub default_outbound: Option<String>,
     /// Binding address. e.g. `0.0.0.0:443`, `[::1]:443`
     pub bind_addr: SocketAddr,
+    /// Additional UDP listeners on the same noq endpoint.
+    #[cfg(feature = "sunnyquic-noq")]
+    #[serde(default)]
+    pub extra_bind_addrs: Vec<SocketAddr>,
     /// Users for client authentication
     pub users: Vec<AuthUser>,
     /// Server name of the certificates
@@ -142,6 +147,8 @@ impl Default for SunnyQuicServerCfg {
             tag: String::new(),
             default_outbound: None,
             bind_addr: "127.0.0.1:443".parse().unwrap(),
+            #[cfg(feature = "sunnyquic-noq")]
+            extra_bind_addrs: Vec::new(),
             users: Default::default(),
             alpn: Default::default(),
             zero_rtt: Default::default(),
@@ -232,13 +239,28 @@ pub struct SunnyQuicClientCfg {
     pub addr: String,
     /// Additional paths for multipath quic
     /// IPV4 or IPv6 path are all fine.
-    /// Right now only one path is used to sending data, the rest paths are backup paths.
-    /// See https://github.com/n0-computer/quinn/issues/389 for more details.
+    /// The noq backend opens extra paths as available. Once validated, they
+    /// can carry stream data alongside the initial path when it is busy.
     ///
     /// It's recommended to use IPV4 and IPV6 path together for dual stack network.
     /// ```yaml
     /// extra-paths:
     ///   - "[12:ff::ff]:1089"
+    /// ```
+    ///
+    /// Each path will has a standalone socket. This can be alternative for port hoping
+    ///
+    /// Assigning a bind interface is also supported for a path
+    /// for link aggregation.
+    /// ```yaml
+    /// extra-paths:
+    ///   - bind-addr: "eth0"
+    ///     addr: "[12:ff::ff]:1089"
+    ///   - bind-addr: "192.168,1.122:5678"
+    ///     addr: "199.109.100.100:443"
+    ///   - bind-addr: "192.168,1.122:5678"
+    ///     addr: "199.109.100.100:444" # if server has multiple bind listeners, you can add path to
+    ///     it
     /// ```
     #[serde(default)]
     pub extra_paths: Vec<QuicPath>,
@@ -351,4 +373,35 @@ impl HasCipherSuitePreference for SunnyQuicClientCfg {
     }
 }
 
-type QuicPath = String;
+/// A remote address and local binding for a dedicated UDP socket.
+#[derive(Clone, Debug)]
+pub struct QuicPath {
+    /// Local address or device. By default, inherit the outbound binding with a new local port.
+    pub bind_addr: Option<Interface>,
+    /// Remote address for this path.
+    pub addr: SocksAddr,
+}
+
+/// For compatibility, it first try direct deserialize
+///  into addr field without name. Then used named struct deserializer
+impl<'de> Deserialize<'de> for QuicPath {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, rename_all_fields = "kebab-case", deny_unknown_fields)]
+        enum Path {
+            Address(SocksAddr),
+            Fields {
+                bind_addr: Option<Interface>,
+                addr: SocksAddr,
+            },
+        }
+
+        Ok(match Path::deserialize(deserializer)? {
+            Path::Address(addr) => Self {
+                bind_addr: None,
+                addr,
+            },
+            Path::Fields { bind_addr, addr } => Self { bind_addr, addr },
+        })
+    }
+}
