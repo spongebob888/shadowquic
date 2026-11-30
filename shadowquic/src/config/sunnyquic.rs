@@ -258,7 +258,7 @@ pub struct SunnyQuicClientCfg {
     ///     addr: "[12:ff::ff]:1089"
     ///   - bind-addr: "192.168,1.122:5678"
     ///     addr: "199.109.100.100:443"
-    ///   - bind-addr: "192.168,1.122:5678"
+    ///   - bind-addr: "192.168,1.122:0"
     ///     addr: "199.109.100.100:444" # if server has multiple bind listeners, you can add path to
     ///     it
     /// ```
