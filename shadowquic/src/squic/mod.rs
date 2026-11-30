@@ -78,6 +78,16 @@ impl<T: QuicConnection> SQConn<T> {
             bg_tasks: Default::default(),
         }))
     }
+
+    /// Whether both handles point at the *same* connection, rather than at two
+    /// connections to the same peer.
+    ///
+    /// A cached handle is compared this way to answer "is this still the
+    /// connection I acted on?": a caller that gave up on one must not evict the
+    /// replacement another caller installed meanwhile.
+    pub fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl<T: QuicConnection> Deref for SQConn<T> {
