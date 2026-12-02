@@ -54,9 +54,11 @@ pub use selector::SelectorOutCfg;
 pub use tun::TunServerCfg;
 
 mod shadowquic;
+mod sunnyport;
 mod sunnyquic;
 pub use crate::config::serde_utils::*;
 pub use crate::config::shadowquic::*;
+pub use crate::config::sunnyport::*;
 pub use crate::config::sunnyquic::*;
 mod dhcp_lease;
 pub use dhcp_lease::{DhcpLeaseCfg, DnsmasqLeaseCfg, OdhcpLeaseCfg};
@@ -1221,7 +1223,7 @@ pub enum DnsStrategy {
     PreferIpv6,
     /// only use ipv4 address
     Ipv4Only,
-    /// only use ipv6 address  
+    /// only use ipv6 address
     Ipv6Only,
 }
 
@@ -2113,7 +2115,7 @@ outbounds:
         password: "test"
         addr: "127.0.0.1:1080"
         server-name: "localhost"
-        congestion-control: 
+        congestion-control:
             brutal:
                 bandwidth: 1000
 
