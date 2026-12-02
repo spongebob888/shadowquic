@@ -41,8 +41,8 @@ use crate::{
     },
     error::{SError, SResult},
     quic::{FecConn, MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
-    sunnyquic::{dynamic_cert::DynamicCertResolver, outbound::client_socket_factories},
-    utils::socket_opt::SocketFactory,
+    sunnyquic::outbound::client_socket_factories,
+    utils::{dynamic_cert::DynamicCertResolver, socket_opt::SocketFactory},
 };
 
 #[derive(Clone, Debug)]
@@ -138,6 +138,7 @@ pub struct EndServer {
     inner: noq::Endpoint,
     cfg: Arc<ArcSwap<SunnyQuicServerCfg>>,
     crypto: Arc<ArcSwap<RustlsServerConfig>>,
+    cert_watcher: Arc<std::sync::Mutex<notify::RecommendedWatcher>>,
     accepted: Arc<Mutex<mpsc::Receiver<Result<noq::Connection, QuicErrorRepr>>>>,
     _accept_task: Arc<JoinSet<()>>,
     sockets: Arc<LocalSockets>,
@@ -599,7 +600,7 @@ impl QuicServer for EndServer {
     type C = Connection;
     type SC = SunnyQuicServerCfg;
     async fn new(cfg: &Self::SC) -> SResult<Self> {
-        let mut crypto = gen_server_crypto(cfg)?;
+        let (mut crypto, cert_watcher) = gen_server_crypto(cfg)?;
         let config = gen_server_config(cfg, &mut crypto);
 
         let mut sockets = Vec::new();
@@ -648,16 +649,30 @@ impl QuicServer for EndServer {
             cfg,
             sockets: Arc::new(bindings),
             crypto: Arc::new(ArcSwap::new(crypto.into())),
+            cert_watcher: Arc::new(std::sync::Mutex::new(cert_watcher)),
             accepted: Arc::new(Mutex::new(receiver)),
             _accept_task: Arc::new(accept_task),
         })
     }
 
     async fn update_config(&self, cfg: &Self::SC) -> SResult<()> {
-        let mut crypto: RustlsServerConfig = (**self.crypto.load()).clone();
+        let current_cfg = self.cfg.load();
+        let (mut crypto, new_watcher) =
+            if cfg.cert_path != current_cfg.cert_path || cfg.key_path != current_cfg.key_path {
+                let (crypto, watcher) = gen_server_crypto(cfg)?;
+                (crypto, Some(watcher))
+            } else {
+                ((**self.crypto.load()).clone(), None)
+            };
         let config = gen_server_config(cfg, &mut crypto);
         self.inner.set_server_config(Some(config));
         self.crypto.store(crypto.into());
+        if let Some(watcher) = new_watcher {
+            *self
+                .cert_watcher
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = watcher;
+        }
         self.cfg.store(Arc::new(cfg.to_owned()));
         Ok(())
     }
@@ -705,20 +720,20 @@ async fn accept_incoming(
     Ok(connection)
 }
 
-fn gen_server_crypto(cfg: &SunnyQuicServerCfg) -> SResult<RustlsServerConfig> {
-    let resolver = DynamicCertResolver::new(&cfg.key_path.clone(), &cfg.cert_path.clone())?;
-
-    tokio::spawn(
-        resolver
-            .clone()
-            .watch_cert_and_update(cfg.key_path.clone(), cfg.cert_path.clone())
-            .in_current_span(),
-    );
-    Ok(
-        RustlsServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(resolver.clone())),
-    )
+fn gen_server_crypto(
+    cfg: &SunnyQuicServerCfg,
+) -> SResult<(RustlsServerConfig, notify::RecommendedWatcher)> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(crypto_provider::default_provider()));
+    let (resolver, watcher) =
+        DynamicCertResolver::new(&cfg.key_path, &cfg.cert_path, provider.clone())?;
+    let tls = RustlsServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|err| SError::RustlsError(err.to_string()))?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(resolver));
+    Ok((tls, watcher))
 }
 
 fn gen_server_config(
@@ -839,7 +854,7 @@ mod tests {
             key_path: "../assets/certs/localhost.key".into(),
             ..Default::default()
         };
-        let mut crypto = gen_server_crypto(&cfg).unwrap();
+        let (mut crypto, _cert_watcher) = gen_server_crypto(&cfg).unwrap();
         let sockets = vec![
             UdpSocket::bind("127.0.0.1:0").unwrap(),
             UdpSocket::bind("127.0.0.1:0").unwrap(),

@@ -53,6 +53,7 @@ pub mod selector;
 pub mod shadowquic;
 pub mod socks;
 pub mod squic;
+pub mod sunnyport;
 pub mod sunnyquic;
 #[cfg(all(feature = "tproxy", target_os = "linux"))]
 pub mod tproxy;

@@ -11,7 +11,7 @@ readme = { workspace = true}
 [features]
 default = ["shadowquic-quinn", "sunnyquic-noq", "aws-lc-rs", "statistics",
  "tproxy", "mixed", "plugin-vendored", "router-db", "dns-server",
- "router-dhcp-lease","tun", "jemalloc","restful-api", "sniffer"]
+ "router-dhcp-lease","tun", "jemalloc","restful-api", "sniffer","sunnyport-noq"]
 # cost 1.4 mb
 dns-server = ["dep:ipnet", "dep:quick_cache", "dep:simple-dns", "dep:tokio-rustls-jls", "dep:rustls_jls", "dep:quinn"]
 # cost 200k
@@ -38,6 +38,7 @@ ring = [
     "noq-proto?/rustls-ring",
     "rustls?/ring",
     "rcgen/ring",
+    "web-transport-noq?/ring",
 ]
 aws-lc-rs = [
     "dep:aws-lc-rs",
@@ -50,12 +51,14 @@ aws-lc-rs = [
     "rustls?/aws-lc-rs",
     "rustls?/prefer-post-quantum",
     "rcgen/aws_lc_rs",
+    "web-transport-noq?/aws-lc-rs",
 ]
 tokio-console = ["dep:console-subscriber","tokio/tracing"]
 shadowquic-quinn = ["dep:quinn","dep:rustls_jls", "dep:quinn_proto","dep:rand"]
 sunnyquic-gm-quic = ["dep:gm-quic","dep:qevent","dep:qbase","dep:qunreliable", "dep:rustls","dep:rustls-native-certs","dep:notify"]
 # cost 3.6mb
 sunnyquic-noq = ["dep:noq", "dep:rustls", "dep:rustls-native-certs","dep:notify", "dep:noq-proto", "dep:rand", "dep:rand_pcg"]
+sunnyport-noq = ["dep:noq", "dep:rustls", "dep:rustls-native-certs", "dep:notify", "dep:noq-proto", "dep:url", "dep:web-transport-noq"]
 # cost 200k
 tproxy = ["dep:etherparse", "dep:libc"]
 tun = ["dep:tun-rs", "dep:smoltcp", "dep:ipnet"]
@@ -135,6 +138,7 @@ smoltcp = { version = "0.12", default-features = false, features = ["std", "medi
 hotpath = { version = "0.31.2", features = ["tokio"] }
 rand = {version  = "0.10.1", optional = true}
 rand_pcg = { version = "0.10", optional = true }
+web-transport-noq = { version = "0.5.0", default-features = false, optional = true }
 
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "android"))'.dependencies]
@@ -175,6 +179,7 @@ windows = { version = "0.62.2", features = [
 libc = "0.2"
 
 [dev-dependencies]
+base64 = "0.23.1"
 serde_json = "1"
 hotpath = { version = "0.31.2", features = ["tokio"] }
 tokio = { version = "1.52.3", features = ["test-util"] }
