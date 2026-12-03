@@ -445,11 +445,24 @@ impl ApiManager {
                         "a probe is already running for this outbound",
                     )
                 })?;
+                let started = Instant::now();
                 let result = match probe_http_outbound(&url, &*outbound.outbound, timeout).await {
                     Err(error) if error.status == StatusCode::NOT_IMPLEMENTED => return Err(error),
                     result => result,
                 };
                 let measured_at = timestamp(SystemTime::now());
+                // Sample after the round trip: a connection built by this probe
+                // only has a real RTT once the request came back, and an idle
+                // tunnel is rebuilt every round.
+                if let Some(stats) = self.sq_outbounds.get(&tag) {
+                    // Only what is left of the caller's own budget, so a probe
+                    // never outlives the timeout it was given waiting for a
+                    // sample, and none is attempted once that is spent.
+                    let budget = timeout.saturating_sub(started.elapsed());
+                    if !budget.is_zero() {
+                        let _ = tokio::time::timeout(budget, stats.refresh_sq_stats()).await;
+                    }
+                }
                 let probe = match &result {
                     Ok(latency) => ProbeResult {
                         url: url.to_string(),

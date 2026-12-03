@@ -67,6 +67,12 @@ impl SQStatsTrait for FixtureOutbound {
             birth_time: sampled_at - Duration::from_secs(60),
         })
     }
+
+    /// Counted in `calls`, which `get_sq_stats` reports back as `sent_packets`,
+    /// so a test can see the refresh through the quality JSON.
+    async fn refresh_sq_stats(&self) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn manager(
@@ -579,6 +585,8 @@ async fn probes_preserve_http_target_cache_results_and_release_connections() {
             .to_ascii_lowercase()
             .contains("host: probe.test:8080\r\n")
     );
+    // Dispatched but not yet answered: the sample must not be taken yet.
+    assert_eq!(outbound.calls.load(Ordering::Relaxed), 1);
     peer.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
         .await
         .unwrap();
@@ -592,7 +600,8 @@ async fn probes_preserve_http_target_cache_results_and_release_connections() {
     );
     let quality = api.get_outbounds().await;
     let sample = &quality["outbounds"][0]["quality"]["sq_conn_stats"];
-    assert_eq!(sample["uplink"]["sent_packets"], 1);
+    // One probe dispatch plus one sample refresh taken after its round trip.
+    assert_eq!(sample["uplink"]["sent_packets"], 2);
     assert_eq!(sample["uplink"]["rtt"], 1.5);
     assert_eq!(sample["downlink"]["current_mtu"], 1280);
     // Connection lifetime is measured from birth, independently of sample freshness.
@@ -625,8 +634,60 @@ async fn probes_preserve_http_target_cache_results_and_release_connections() {
     let result = &cached["outbounds"][0]["quality"]["probe"];
     assert_eq!(result["status"], "failed");
     assert!(result["latency_ms"].is_null());
-    assert_eq!(outbound.calls.load(Ordering::Relaxed), 2);
+    // A failed probe still produced a round trip worth sampling: dispatch + refresh.
+    assert_eq!(outbound.calls.load(Ordering::Relaxed), 4);
+    assert_eq!(
+        cached["outbounds"][0]["quality"]["sq_conn_stats"]["uplink"]["sent_packets"],
+        4
+    );
     assert_eq!(connections_json(&api).await, json!({"connections": []}));
+    stop.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    fixture_task.abort();
+}
+
+#[tokio::test]
+async fn a_stalled_sample_refresh_does_not_hold_the_probe() {
+    struct StalledRefresh;
+    #[async_trait::async_trait]
+    impl SQStatsTrait for StalledRefresh {
+        async fn get_sq_stats(&self) -> Option<crate::squic::SQConnStats> {
+            None
+        }
+        async fn refresh_sq_stats(&self) {
+            std::future::pending().await
+        }
+    }
+    let (target, mut requests, fixture_task) = fixture().await;
+    let outbound = Arc::new(FixtureOutbound {
+        destination: target,
+        calls: 0.into(),
+    });
+    let api = manager(
+        HashMap::from([("proxy".into(), outbound as Arc<dyn Outbound>)]),
+        HashMap::from([(
+            "proxy".into(),
+            Arc::new(StalledRefresh) as Arc<dyn SQStatsTrait>,
+        )]),
+    );
+    let (addr, stop, task) = server(api).await;
+    let probe = tokio::spawn(call(
+        addr,
+        "POST",
+        "/api/v1/outbounds/proxy/probe",
+        r#"{"url":"http://probe.test/","timeout_ms":1000}"#,
+    ));
+    let (_, mut peer) = requests.recv().await.unwrap();
+    peer.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+        .await
+        .unwrap();
+    // The sample never arrives, so the probe must still answer on its own budget.
+    let (status, result) = tokio::time::timeout(Duration::from_secs(2), probe)
+        .await
+        .expect("a stalled refresh must not hold the probe")
+        .unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(result["status"], "ok");
     stop.send(true).unwrap();
     task.await.unwrap().unwrap();
     fixture_task.abort();
