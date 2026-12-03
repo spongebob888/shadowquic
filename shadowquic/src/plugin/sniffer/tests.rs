@@ -714,11 +714,16 @@ async fn exclusions_overlaps_and_size_limits() {
     );
 }
 
-#[cfg(feature = "ring")]
+#[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
 #[test]
 fn actual_tls13_client_hello_reports_advertised_version() {
+    #[cfg(feature = "aws-lc-rs")]
+    use rustls_jls::crypto::aws_lc_rs as crypto_provider;
+    #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+    use rustls_jls::crypto::ring as crypto_provider;
+
     let config = rustls_jls::ClientConfig::builder_with_provider(Arc::new(
-        rustls_jls::crypto::ring::default_provider(),
+        crypto_provider::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

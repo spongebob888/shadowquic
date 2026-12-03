@@ -354,7 +354,7 @@ pub struct SunnyQuicClientCfg {
     pub addr_resolver: Option<String>,
 
     /// Optional TLS 1.3 cipher suite preference.
-    /// If unset, use rustls/ring default preference order.
+    /// If unset, use the crypto provider's default preference order.
     #[serde(default)]
     pub cipher_suite_preference: Option<Vec<CipherSuitePreference>>,
     #[serde(flatten)]
