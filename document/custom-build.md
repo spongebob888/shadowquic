@@ -13,11 +13,12 @@ then configure:
   the profile default (`debug=full`, `release=none`). Selecting debug information
   preserves symbols even for release builds.
 
-For example, enable **no-default-features** and enter `shadowquic-quinn,ring,mixed`
-for a minimal ShadowQUIC build with a mixed inbound. See the
-[Cargo feature list](../shadowquic/Cargo.toml) for available features. Feature and
-platform requirements still apply; use `plugin-vendored` for bundled Lua instead
-of `plugin-system`, which requires a system Lua installation.
+Default builds use the `aws-lc-rs` cryptography provider. To use `ring` instead,
+enable **no-default-features** and include `ring` with the features you want.
+For example, `shadowquic-quinn,ring,mixed` builds ShadowQUIC with a mixed
+inbound. See the [Cargo feature list](../shadowquic/Cargo.toml) for available
+features. Use `plugin-vendored` for bundled Lua instead of `plugin-system`,
+which requires a system Lua installation.
 
 When the run succeeds, download its **Artifacts** archive and extract the enclosed
 `.tar.gz`. It contains the binary, any Windows/macOS debug symbols, the license,

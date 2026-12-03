@@ -9,7 +9,7 @@ description = { workspace = true }
 license = { workspace = true}
 readme = { workspace = true}
 [features]
-default = ["shadowquic-quinn", "sunnyquic-noq", "ring", "statistics",
+default = ["shadowquic-quinn", "sunnyquic-noq", "aws-lc-rs", "statistics",
  "tproxy", "mixed", "plugin-vendored", "router-db", "dns-server",
  "router-dhcp-lease","tun", "jemalloc","restful-api", "sniffer"]
 # cost 1.4 mb

@@ -1,7 +1,7 @@
 # DNS
 
 Build with `cargo build --features dns-server`. DNS is controlled by the `dns-server` feature. Lua helpers require the `plugin` feature (enabled in default builds).
-DNS over TLS and QUIC need `ring` (default) or `aws-lc-rs`.
+DNS over TLS and QUIC need `aws-lc-rs` (default) or `ring`.
 
 DNS services are configured in the top-level `dns` list:
 
