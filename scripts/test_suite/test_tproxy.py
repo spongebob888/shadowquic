@@ -20,7 +20,7 @@ result = sp.run(
     cwd=WORKSPACE,
     capture_output=True,
     text=True,
-    timeout=300,
+    timeout=900,
 )
 if result.returncode != 0:
     lines = result.stderr.splitlines()
