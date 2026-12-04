@@ -125,7 +125,7 @@ jobs:
       # Keep the platform workarounds used by the release workflow.
       - name: Set up Docker for i686 socket compatibility
         if: startsWith(inputs.target, 'i686-unknown-linux-')
-        uses: docker/setup-docker-action@v4
+        uses: docker/setup-docker-action@v5
         with:
           version: v29.9.1
           set-host: true
