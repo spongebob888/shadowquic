@@ -50,7 +50,7 @@ pub async fn handle_request<C: QuicConnection>(
     let conn_clone = conn.clone();
     tokio::spawn(
         async move {
-            let _ = print_stats(&conn_clone).await;
+            let _ = print_stats(&conn_clone, false).await;
         }
         .in_current_span(),
     );
@@ -238,16 +238,23 @@ async fn send_user_extension<C: QuicConnection, R: SDecode>(
     Ok(response)
 }
 
-async fn print_stats<C: QuicConnection>(sq_conn: &SQConn<C>) -> SResult<()> {
+/// `force` skips the 10s throttle, so a caller that needs the freshest sample
+/// available (API probe) is not handed one taken before its own round trip. It
+/// still yields to a refresh already in flight.
+pub(crate) async fn print_stats<C: QuicConnection>(
+    sq_conn: &SQConn<C>,
+    force: bool,
+) -> SResult<()> {
     let Ok(_refresh) = sq_conn.stats_refresh.try_lock() else {
         return Ok(()); // if we can't get the lock, it means another task is already printing stats, so we skip this one.
     };
-    if sq_conn
-        .stats
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(|stats| stats.time.elapsed() < Duration::from_secs(10))
+    if !force
+        && sq_conn
+            .stats
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|stats| stats.time.elapsed() < Duration::from_secs(10))
     {
         return Ok(());
     }
