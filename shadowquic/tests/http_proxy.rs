@@ -923,14 +923,21 @@ async fn test_http_smuggling_and_malformed_requests_rejected() {
         );
     }
 
-    // 100KB head with terminator -> rejected (431)
+    // 100KB head with terminator -> rejected (431). The proxy stops reading at its
+    // header cap while the peer is still uploading, so this also pins down that the
+    // rejection closes with FIN, not RST: a reset would wipe the queued 431 and the
+    // client would read an empty reply. Half-close once the upload is queued, so the
+    // drain usually ends at EOF rather than on its idle window.
+    //
+    // Upload and half-close are best effort: the read side is what is under test, so
+    // this asserts 431 plus a clean EOF and ignores how the upload itself ended.
     let mut s = TcpStream::connect(proxy_addr).await.unwrap();
     let mut huge = b"GET http://127.0.0.1:80/ HTTP/1.1\r\nX-Pad: ".to_vec();
     huge.resize(100 * 1024, b'a');
     huge.extend_from_slice(b"\r\n\r\n");
     let _ = s.write_all(&huge).await;
-    let mut resp = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut resp)).await;
+    let _ = s.shutdown().await;
+    let resp = read_to_clean_eof(&mut s, Duration::from_secs(3)).await;
     let text = String::from_utf8_lossy(&resp);
     assert!(
         text.starts_with("HTTP/1.1 431"),

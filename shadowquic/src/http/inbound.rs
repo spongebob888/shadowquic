@@ -25,6 +25,8 @@ use crate::{
 
 const MAX_HEADER: usize = 32 * 1024;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const REJECT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+const REJECT_DRAIN_IDLE: Duration = Duration::from_millis(100);
 const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const REQUEST_TIMEOUT: &[u8] =
@@ -393,12 +395,36 @@ fn has_body_framing_header(header_lines: &[&[u8]]) -> bool {
     })
 }
 
+/// Rejects the request with a status line and then closes gracefully.
+///
+/// The peer is usually still uploading when we reject (e.g. a 100KB head hitting
+/// [`MAX_HEADER`]). Dropping the socket with that data unread makes the kernel
+/// answer with RST instead of FIN, and Windows discards the already-queued
+/// response, so the client can end up reading nothing at all.
+///
+/// So half-close the write side first, then drain. That is best effort: reading
+/// stops at EOF, on a read error, once nothing arrives for [`REJECT_DRAIN_IDLE`] or
+/// after [`REJECT_DRAIN_TIMEOUT`]. If the peer still has data unread when we close,
+/// the close is a reset instead of a FIN, and the queued response can be lost with
+/// it. Waiting for the peer to close instead would be unbounded, which a rejection
+/// path must not allow.
 async fn write_http_status<S>(stream: &mut S, resp: &[u8]) -> Result<(), SError>
 where
-    S: AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin,
 {
     stream.write_all(resp).await?;
     stream.flush().await?;
+    let _ = stream.shutdown().await;
+    let mut sink = [0u8; 4096];
+    let _ = tokio::time::timeout(REJECT_DRAIN_TIMEOUT, async {
+        loop {
+            match tokio::time::timeout(REJECT_DRAIN_IDLE, stream.read(&mut sink)).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
     Ok(())
 }
 
