@@ -1,8 +1,16 @@
-use std::{collections::HashSet, io, str, time::Duration};
+use std::{
+    collections::HashSet,
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    str,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{
     ProxyRequest, StatsContext, TcpSession, TcpTrait, UserContext,
@@ -130,6 +138,22 @@ impl HttpProxyServer {
             }));
         }
 
+        if !matches!(method, "GET" | "HEAD") {
+            let _ = write_http_status(
+                &mut stream,
+                b"HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD, CONNECT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            return Err(SError::SocksError("unsupported http method".into()));
+        }
+
+        if has_body_framing_header(&header_lines) || !remain.is_empty() {
+            let _ = write_http_status(&mut stream, BAD_REQUEST).await;
+            return Err(SError::SocksError(
+                "request body is not supported on plain http proxy".into(),
+            ));
+        }
+
         let (dst, rewritten_header) =
             match rewrite_forward_request(method, target, version, &header_lines) {
                 Ok(rewritten) => rewritten,
@@ -139,13 +163,8 @@ impl HttpProxyServer {
                 }
             };
 
-        let mut first_packet = rewritten_header;
-        first_packet.extend_from_slice(&remain);
-
-        let stream = ReplayStream::new(first_packet, stream);
-
         Ok(ProxyRequest::Tcp(TcpSession {
-            stream: Box::new(stream),
+            stream: Box::new(HttpForwardStream::new(stream, rewritten_header)),
             dst,
             src_addr,
             user_context,
@@ -364,6 +383,16 @@ fn check_proxy_basic_auth<'a>(
         .find(|u| u.username == username && u.password == password)
 }
 
+fn has_body_framing_header(header_lines: &[&[u8]]) -> bool {
+    header_lines.iter().any(|&line| {
+        let Some((name, _)) = split_header_line(line) else {
+            return false;
+        };
+        name.eq_ignore_ascii_case(b"content-length")
+            || name.eq_ignore_ascii_case(b"transfer-encoding")
+    })
+}
+
 async fn write_http_status<S>(stream: &mut S, resp: &[u8]) -> Result<(), SError>
 where
     S: AsyncWrite + Unpin,
@@ -371,6 +400,115 @@ where
     stream.write_all(resp).await?;
     stream.flush().await?;
     Ok(())
+}
+
+/// Plain-HTTP forward stream: sends only the rewritten request head upstream,
+/// closes without forwarding if the client sends follow-up bytes, and
+/// tolerates legitimate client half-closes without interrupting the response.
+///
+/// Separate from [`ReplayStream`] on purpose: CONNECT paths (including the mixed
+/// inbound) only replay a prefix, while this path has to police what the client
+/// sends after the head.
+struct HttpForwardStream<S> {
+    inner: S,
+    prefix: io::Cursor<Vec<u8>>,
+    client_eof: bool,
+    response_done: bool,
+    read_waker: Option<Waker>,
+}
+
+impl<S> HttpForwardStream<S> {
+    fn new(inner: S, rewritten_header: Vec<u8>) -> Self {
+        Self {
+            inner,
+            prefix: io::Cursor::new(rewritten_header),
+            client_eof: false,
+            response_done: false,
+            read_waker: None,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for HttpForwardStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let pos = this.prefix.position() as usize;
+        let prefix = this.prefix.get_ref();
+        if pos < prefix.len() {
+            let unread = &prefix[pos..];
+            let n = unread.len().min(buf.remaining());
+            buf.put_slice(&unread[..n]);
+            this.prefix.set_position((pos + n) as u64);
+            if pos + n == this.prefix.get_ref().len() {
+                this.prefix = io::Cursor::new(Vec::new());
+            }
+            return Poll::Ready(Ok(()));
+        }
+
+        if this.response_done {
+            return Poll::Ready(Ok(()));
+        }
+        this.read_waker = Some(cx.waker().clone());
+        if this.client_eof {
+            // Deliberately not EOF: the response is still in flight, so the relay must keep
+            // copying the other direction. We stay pending and poll_shutdown wakes us once
+            // the response direction ends. That makes "the relay calls shutdown on this
+            // stream when the upstream side finishes" a contract of this type — a relay that
+            // only drops the stream after EOF would leave this read pending forever.
+            return Poll::Pending;
+        }
+
+        let mut probe = [0u8; 1];
+        let mut probe_buf = ReadBuf::new(&mut probe);
+        match Pin::new(&mut this.inner).poll_read(cx, &mut probe_buf) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) if probe_buf.filled().is_empty() => {
+                this.client_eof = true;
+                Poll::Pending
+            }
+            Poll::Ready(Ok(())) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected follow-up data on plain http proxy connection",
+            ))),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for HttpForwardStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let res = Pin::new(&mut this.inner).poll_shutdown(cx);
+        if matches!(res, Poll::Ready(Ok(()))) {
+            this.response_done = true;
+            if let Some(waker) = this.read_waker.take() {
+                waker.wake();
+            }
+        }
+        res
+    }
+}
+
+impl<S: TcpTrait> TcpTrait for HttpForwardStream<S> {
+    fn peer_addr(&self) -> Option<SocketAddr> {
+        self.inner.peer_addr()
+    }
 }
 
 fn find_header_value<'a>(header_lines: &[&'a [u8]], name: &[u8]) -> Option<&'a [u8]> {

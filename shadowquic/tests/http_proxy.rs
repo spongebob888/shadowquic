@@ -624,6 +624,196 @@ async fn test_http_basic_auth_colon_semantics() {
 }
 
 #[tokio::test]
+async fn test_http_plain_second_request_not_forwarded_and_closed() {
+    init_tracing();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = listener.local_addr().unwrap();
+    let extra_bytes = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+    let extra_bytes_bg = extra_bytes.clone();
+    let origin_done = Arc::new(tokio::sync::Notify::new());
+    let origin_done_bg = origin_done.clone();
+
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        while let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_secs(3), stream.read(&mut tmp)).await
+        {
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                extra_bytes_bg
+                    .lock()
+                    .await
+                    .extend_from_slice(&buf[pos + 4..]);
+                break;
+            }
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst")
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+
+        let mut more = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut more)).await;
+        extra_bytes_bg.lock().await.extend_from_slice(&more);
+        origin_done_bg.notify_one();
+    });
+
+    let proxy_addr = spawn_direct_mixed_proxy(vec![]).await;
+    let mut s = TcpStream::connect(proxy_addr).await.unwrap();
+    let req1 = format!("GET http://{target_addr}/first HTTP/1.1\r\nHost: {target_addr}\r\n\r\n");
+    s.write_all(req1.as_bytes()).await.unwrap();
+
+    let expected = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst";
+    let mut got1 = vec![0u8; expected.len()];
+    tokio::time::timeout(Duration::from_secs(3), s.read_exact(&mut got1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&got1, expected);
+
+    let req2 = format!(
+        "GET http://{target_addr}/second HTTP/1.1\r\n\
+         Host: {target_addr}\r\n\
+         Proxy-Authorization: Basic c2VjcmV0OnBhc3M=\r\n\
+         \r\n"
+    );
+    s.write_all(req2.as_bytes()).await.unwrap();
+
+    let mut tail = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut tail))
+        .await
+        .expect("proxy did not close after second request");
+    assert!(tail.is_empty());
+
+    tokio::time::timeout(Duration::from_secs(3), origin_done.notified())
+        .await
+        .expect("origin did not observe close");
+    assert!(
+        extra_bytes.lock().await.is_empty(),
+        "second request leaked to origin"
+    );
+}
+
+#[tokio::test]
+async fn test_http_plain_unsupported_method_and_body_rejected() {
+    init_tracing();
+
+    let proxy_addr = spawn_direct_mixed_proxy(vec![]).await;
+
+    let mut s = TcpStream::connect(proxy_addr).await.unwrap();
+    s.write_all(b"POST http://127.0.0.1:80/ HTTP/1.1\r\nHost: 127.0.0.1:80\r\n\r\n")
+        .await
+        .unwrap();
+    let resp = read_to_clean_eof(&mut s, Duration::from_secs(3)).await;
+    assert!(
+        resp.starts_with(b"HTTP/1.1 405"),
+        "expected 405, got: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    for raw in [
+        b"GET http://127.0.0.1:80/ HTTP/1.1\r\nContent-Length: 0\r\n\r\n".as_slice(),
+        b"GET http://127.0.0.1:80/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(),
+    ] {
+        let mut s = TcpStream::connect(proxy_addr).await.unwrap();
+        s.write_all(raw).await.unwrap();
+        let resp = read_to_clean_eof(&mut s, Duration::from_secs(3)).await;
+        assert!(
+            resp.starts_with(b"HTTP/1.1 400"),
+            "expected 400, got: {}",
+            String::from_utf8_lossy(&resp)
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_http_plain_client_half_close_preserves_full_8mib_response() {
+    init_tracing();
+
+    const BODY_LEN: usize = 8 * 1024 * 1024;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut req = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp))
+                .await
+                .unwrap()
+                .unwrap();
+            if n == 0 {
+                break;
+            }
+            req.extend_from_slice(&tmp[..n]);
+            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let header =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY_LEN}\r\nConnection: close\r\n\r\n");
+        stream.write_all(header.as_bytes()).await.unwrap();
+
+        let mut chunk = vec![0u8; 64 * 1024];
+        let mut offset = 0usize;
+        while offset < BODY_LEN {
+            let len = chunk.len().min(BODY_LEN - offset);
+            for (j, slot) in chunk[..len].iter_mut().enumerate() {
+                *slot = ((offset + j) % 251) as u8;
+            }
+            stream.write_all(&chunk[..len]).await.unwrap();
+            offset += len;
+        }
+        stream.shutdown().await.unwrap();
+        // Drain before dropping so kernel does not send RST while response bytes are in flight.
+        let mut drain = [0u8; 256];
+        while let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_secs(5), stream.read(&mut drain)).await
+        {
+            if n == 0 {
+                break;
+            }
+        }
+    });
+
+    let proxy_addr = spawn_direct_mixed_proxy(vec![]).await;
+    let sock = tokio::net::TcpSocket::new_v4().unwrap();
+    sock.set_recv_buffer_size(32 * 1024).unwrap();
+    let mut s = sock.connect(proxy_addr).await.unwrap();
+
+    let req = format!("GET http://{target_addr}/big HTTP/1.1\r\nHost: {target_addr}\r\n\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    s.shutdown().await.unwrap();
+
+    let resp = read_to_clean_eof(&mut s, Duration::from_secs(15)).await;
+    let header_end = resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("missing response header terminator")
+        + 4;
+    let body = &resp[header_end..];
+    assert_eq!(body.len(), BODY_LEN, "response body was truncated");
+    for (i, &b) in body.iter().enumerate() {
+        let expected = (i % 251) as u8;
+        assert_eq!(
+            b, expected,
+            "byte mismatch at offset {i}: got {b}, expected {expected}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_http_hop_by_hop_dynamic_and_static_stripped() {
     init_tracing();
 
