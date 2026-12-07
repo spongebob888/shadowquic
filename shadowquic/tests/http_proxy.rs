@@ -574,6 +574,56 @@ async fn read_to_clean_eof(stream: &mut TcpStream, limit: Duration) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn test_http_basic_auth_colon_semantics() {
+    init_tracing();
+
+    let target_addr = spawn_http_target().await;
+    let proxy_addr = spawn_direct_mixed_proxy(vec![
+        AuthUser {
+            username: "a:b".into(),
+            password: "c".into(),
+        },
+        AuthUser {
+            username: "alice".into(),
+            password: "s:cret".into(),
+        },
+    ])
+    .await;
+
+    // Basic YTpiOmM= ("a:b:c") must NOT authenticate user "a:b" with password "c" -> 407
+    let mut s1 = TcpStream::connect(proxy_addr).await.unwrap();
+    let req1 = format!(
+        "GET http://{target_addr}/hello HTTP/1.1\r\n\
+         Host: {target_addr}\r\n\
+         Proxy-Authorization: Basic YTpiOmM=\r\n\
+         \r\n"
+    );
+    s1.write_all(req1.as_bytes()).await.unwrap();
+    let resp1 = read_to_clean_eof(&mut s1, Duration::from_secs(3)).await;
+    assert!(
+        resp1.starts_with(b"HTTP/1.1 407"),
+        "expected 407 for colon-in-username, got: {}",
+        String::from_utf8_lossy(&resp1)
+    );
+
+    // Basic YWxpY2U6czpjcmV0 ("alice:s:cret") must authenticate -> 200
+    let mut s2 = TcpStream::connect(proxy_addr).await.unwrap();
+    let req2 = format!(
+        "GET http://{target_addr}/hello HTTP/1.1\r\n\
+         Host: {target_addr}\r\n\
+         Proxy-Authorization: Basic YWxpY2U6czpjcmV0\r\n\
+         \r\n"
+    );
+    s2.write_all(req2.as_bytes()).await.unwrap();
+    let resp2 = read_to_clean_eof(&mut s2, Duration::from_secs(3)).await;
+    assert!(
+        resp2.starts_with(b"HTTP/1.1 200 OK"),
+        "expected 200 for colon-in-password, got: {}",
+        String::from_utf8_lossy(&resp2)
+    );
+}
+
+#[tokio::test]
 async fn test_http_hop_by_hop_dynamic_and_static_stripped() {
     init_tracing();
 

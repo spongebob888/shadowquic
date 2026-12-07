@@ -357,10 +357,11 @@ fn check_proxy_basic_auth<'a>(
 
     let decoded = STANDARD.decode(encoded).ok()?;
     let decoded = str::from_utf8(&decoded).ok()?;
+    let (username, password) = decoded.split_once(':')?;
 
     users
         .iter()
-        .find(|u| decoded == format!("{}:{}", u.username, u.password))
+        .find(|u| u.username == username && u.password == password)
 }
 
 async fn write_http_status<S>(stream: &mut S, resp: &[u8]) -> Result<(), SError>
@@ -690,6 +691,26 @@ mod tests {
         let creds = STANDARD.encode(b"myuser:mypass");
         let req = make_request(&format!("Proxy-Authorization: Bearer {creds}"));
         assert!(check_auth_bytes(&req, &make_users()).is_none());
+    }
+
+    #[test]
+    fn basic_auth_splits_at_first_colon() {
+        let colon_user = vec![ProxyBasicAuth {
+            username: "a:b".into(),
+            password: "c".into(),
+        }];
+        let req = make_request("Proxy-Authorization: Basic YTpiOmM=");
+        assert!(check_auth_bytes(&req, &colon_user).is_none());
+
+        let colon_pass = vec![ProxyBasicAuth {
+            username: "alice".into(),
+            password: "s:cret".into(),
+        }];
+        let req = make_request("Proxy-Authorization: Basic YWxpY2U6czpjcmV0");
+        assert_eq!(
+            check_auth_bytes(&req, &colon_pass).unwrap().username,
+            "alice"
+        );
     }
 
     #[test]
