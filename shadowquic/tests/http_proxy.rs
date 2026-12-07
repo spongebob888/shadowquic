@@ -246,7 +246,7 @@ async fn spawn_http_target() -> SocketAddr {
                     if buf.windows(4).any(|w| w == b"\r\n\r\n") {
                         break;
                     }
-                    if buf.len() > 16 * 1024 {
+                    if buf.len() > 64 * 1024 {
                         return;
                     }
                 }
@@ -541,5 +541,253 @@ async fn test_mixed_socks5_and_http_interleaved() {
         text.contains("X-Path: /mixed"),
         "response should contain path, got: {}",
         text
+    );
+}
+
+async fn spawn_direct_mixed_proxy(users: Vec<AuthUser>) -> SocketAddr {
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let mixed_server = MixedServer::new(MixedServerCfg {
+        tag: "inbound".into(),
+        default_outbound: None,
+        bind_addr: addr,
+        users,
+    })
+    .await
+    .unwrap();
+
+    let manager = Manager::single(Box::new(mixed_server), Arc::new(DirectOut::default()));
+    tokio::spawn(manager.run());
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    addr
+}
+
+async fn read_to_clean_eof(stream: &mut TcpStream, limit: Duration) -> Vec<u8> {
+    let mut out = Vec::new();
+    tokio::time::timeout(limit, stream.read_to_end(&mut out))
+        .await
+        .expect("timed out reading response")
+        .expect("expected clean EOF, got socket error/RST");
+    out
+}
+
+#[tokio::test]
+async fn test_http_hop_by_hop_dynamic_and_static_stripped() {
+    init_tracing();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = listener.local_addr().unwrap();
+    let captured = Arc::new(tokio::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let captured_bg = captured.clone();
+
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let captured_bg = captured_bg.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut tmp))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                captured_bg.lock().await.push(buf);
+                let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                stream.write_all(resp).await.unwrap();
+                stream.shutdown().await.unwrap();
+                let mut drain = [0u8; 64];
+                let _ = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut drain)).await;
+            });
+        }
+    });
+
+    let proxy_addr = spawn_direct_mixed_proxy(vec![]).await;
+
+    // 1. Dynamic Connection-named custom header X-Hop must be dropped.
+    let mut s1 = TcpStream::connect(proxy_addr).await.unwrap();
+    let req1 = format!(
+        "GET http://{target_addr}/dyn HTTP/1.1\r\n\
+         Host: {target_addr}\r\n\
+         Connection: X-Hop\r\n\
+         X-Hop: secret\r\n\
+         X-Keep: yes\r\n\
+         \r\n"
+    );
+    s1.write_all(req1.as_bytes()).await.unwrap();
+    let resp1 = read_to_clean_eof(&mut s1, Duration::from_secs(3)).await;
+    assert!(resp1.starts_with(b"HTTP/1.1 200 OK"));
+
+    // 2. Static hop-by-hop headers TE / Trailer / Upgrade dropped without Connection naming them.
+    let mut s2 = TcpStream::connect(proxy_addr).await.unwrap();
+    let req2 = format!(
+        "GET http://{target_addr}/static HTTP/1.1\r\n\
+         Host: {target_addr}\r\n\
+         TE: trailers\r\n\
+         Trailer: Expires\r\n\
+         Upgrade: websocket\r\n\
+         X-Keep: yes\r\n\
+         \r\n"
+    );
+    s2.write_all(req2.as_bytes()).await.unwrap();
+    let resp2 = read_to_clean_eof(&mut s2, Duration::from_secs(3)).await;
+    assert!(resp2.starts_with(b"HTTP/1.1 200 OK"));
+
+    let heads = captured.lock().await;
+    assert_eq!(heads.len(), 2);
+    let h1 = String::from_utf8_lossy(&heads[0]);
+    assert!(!h1.contains("X-Hop"), "dynamic X-Hop was forwarded: {h1}");
+    assert!(h1.contains("X-Keep: yes\r\n"));
+    let h2 = String::from_utf8_lossy(&heads[1]);
+    assert!(!h2.contains("TE:"), "TE was forwarded: {h2}");
+    assert!(!h2.contains("Trailer:"), "Trailer was forwarded: {h2}");
+    assert!(!h2.contains("Upgrade:"), "Upgrade was forwarded: {h2}");
+    assert!(h2.contains("X-Keep: yes\r\n"));
+}
+
+#[tokio::test]
+async fn test_http_smuggling_and_malformed_requests_rejected() {
+    init_tracing();
+
+    let proxy_addr = spawn_direct_mixed_proxy(vec![]).await;
+
+    let bad_400_cases: &[&[u8]] = &[
+        b"GET http://127.0.0.1:80/ HTTP/1.1\r\nX-Foo: 1\nHost: evil.example\r\n\r\n",
+        b"GET http://127.0.0.1:80/ HTTP/1.1 EXTRA\r\nHost: 127.0.0.1:80\r\n\r\n",
+        "GET 你好世界 HTTP/1.1\r\nHost: example.com\r\n\r\n".as_bytes(),
+        b"CONNECT 2001:db8::1 HTTP/1.1\r\nHost: 2001:db8::1\r\n\r\n",
+        b"CONNECT [example.com]:80 HTTP/1.1\r\nHost: [example.com]:80\r\n\r\n",
+        b"CONNECT example.com]:80 HTTP/1.1\r\nHost: example.com]:80\r\n\r\n",
+        b"CONNECT user@host:80 HTTP/1.1\r\nHost: host:80\r\n\r\n",
+    ];
+
+    for raw in bad_400_cases {
+        let mut s = TcpStream::connect(proxy_addr).await.unwrap();
+        s.write_all(raw).await.unwrap();
+        let resp = read_to_clean_eof(&mut s, Duration::from_secs(3)).await;
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 400"),
+            "expected 400 for {:?}, got: {text}",
+            String::from_utf8_lossy(raw)
+        );
+    }
+
+    // 100KB head with terminator -> rejected (431)
+    let mut s = TcpStream::connect(proxy_addr).await.unwrap();
+    let mut huge = b"GET http://127.0.0.1:80/ HTTP/1.1\r\nX-Pad: ".to_vec();
+    huge.resize(100 * 1024, b'a');
+    huge.extend_from_slice(b"\r\n\r\n");
+    let _ = s.write_all(&huge).await;
+    let mut resp = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut resp)).await;
+    let text = String::from_utf8_lossy(&resp);
+    assert!(
+        text.starts_with("HTTP/1.1 431"),
+        "expected 431 for 100KB head, got: {text}"
+    );
+}
+
+#[tokio::test]
+async fn test_http_gbk_cookie_and_query_without_slash() {
+    init_tracing();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = listener.local_addr().unwrap();
+    let captured = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+    let captured_bg = captured.clone();
+
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut tmp))
+                .await
+                .unwrap()
+                .unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        *captured_bg.lock().await = buf;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+        let mut drain = [0u8; 64];
+        let _ = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut drain)).await;
+    });
+
+    let proxy_addr = spawn_direct_mixed_proxy(vec![]).await;
+    let mut s = TcpStream::connect(proxy_addr).await.unwrap();
+    let mut req =
+        format!("GET http://{target_addr}?q=1#frag HTTP/1.1\r\nHost: {target_addr}\r\nCookie: a=")
+            .into_bytes();
+    req.extend_from_slice(&[0xc4, 0xe3, 0xba, 0xc3]); // GBK bytes
+    req.extend_from_slice(b"\r\n\r\n");
+
+    s.write_all(&req).await.unwrap();
+    let resp = read_to_clean_eof(&mut s, Duration::from_secs(3)).await;
+    assert!(resp.starts_with(b"HTTP/1.1 200 OK"));
+
+    let got = captured.lock().await;
+    let expected_line = b"GET /?q=1 HTTP/1.1\r\n";
+    assert!(
+        got.starts_with(expected_line),
+        "origin did not see GET /?q=1: {:?}",
+        String::from_utf8_lossy(&got)
+    );
+    let expected_host = format!("Host: {target_addr}\r\n");
+    assert!(
+        got.windows(expected_host.len())
+            .any(|w| w == expected_host.as_bytes())
+    );
+    let expected_cookie = b"Cookie: a=\xc4\xe3\xba\xc3\r\n";
+    assert!(
+        got.windows(expected_cookie.len())
+            .any(|w| w == expected_cookie),
+        "GBK cookie bytes were altered"
+    );
+}
+
+#[tokio::test]
+async fn test_http_slow_31kb_head_incremental_scan() {
+    init_tracing();
+
+    let ok_target = spawn_http_target().await;
+    let proxy_addr = spawn_direct_mixed_proxy(vec![]).await;
+    let mut s = TcpStream::connect(proxy_addr).await.unwrap();
+    let _ = s.set_nodelay(true);
+    let mut big_head =
+        format!("GET http://{ok_target}/slow HTTP/1.1\r\nHost: {ok_target}\r\n").into_bytes();
+    let pad_line = format!("X-Pad: {}\r\n", "a".repeat(200));
+    while big_head.len() + pad_line.len() + 2 < 31 * 1024 {
+        big_head.extend_from_slice(pad_line.as_bytes());
+    }
+    big_head.extend_from_slice(b"\r\n");
+    for b in &big_head {
+        s.write_all(&[*b]).await.unwrap();
+    }
+    let resp = read_to_clean_eof(&mut s, Duration::from_secs(5)).await;
+    assert!(
+        resp.starts_with(b"HTTP/1.1 200 OK"),
+        "expected 200 for 31KB head, got: {}",
+        String::from_utf8_lossy(&resp)
     );
 }
