@@ -68,6 +68,80 @@ pub struct EndServer {
 pub struct EndClient {
     inner: quinn::Endpoint,
     zero_rtt: bool,
+    runtime: Arc<dyn quinn::Runtime>,
+    socket_hook: Option<SocketHook>,
+}
+
+/// Wraps the UDP socket of a client endpoint, e.g. to move sends to another
+/// thread. Applied to the initial socket and to every rebound one.
+pub type SocketHook = Arc<
+    dyn Fn(Box<dyn quinn::AsyncUdpSocket>) -> io::Result<Box<dyn quinn::AsyncUdpSocket>>
+        + Send
+        + Sync,
+>;
+
+/// Wraps the client crypto config built from [`ShadowQuicClientCfg`].
+pub type CryptoHook = Arc<
+    dyn Fn(Arc<dyn quinn::crypto::ClientConfig>) -> Arc<dyn quinn::crypto::ClientConfig>
+        + Send
+        + Sync,
+>;
+
+/// Adjusts the transport config built from [`ShadowQuicClientCfg`] before
+/// it is used, e.g. to tune the congestion controller.
+pub type TransportHook = Arc<dyn Fn(&mut TransportConfig) + Send + Sync>;
+
+/// Optional customizations of a client endpoint, for embedders that need
+/// control beyond [`ShadowQuicClientCfg`]. The default changes nothing.
+#[derive(Clone, Default)]
+pub struct ClientHooks {
+    pub socket: Option<SocketHook>,
+    pub crypto: Option<CryptoHook>,
+    pub transport: Option<TransportHook>,
+}
+
+impl std::fmt::Debug for ClientHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHooks")
+            .field("socket", &self.socket.is_some())
+            .field("crypto", &self.crypto.is_some())
+            .field("transport", &self.transport.is_some())
+            .finish()
+    }
+}
+
+impl EndClient {
+    /// Like [`QuicClient::new_with_socket_factory`], with `hooks` applied.
+    pub async fn new_with_hooks(
+        cfg: &ShadowQuicClientCfg,
+        socket_factory: Arc<dyn SocketFactory>,
+        hooks: &ClientHooks,
+    ) -> SResult<Self> {
+        let runtime =
+            quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+        let socket = std::net::UdpSocket::from(socket_factory.create_socket().await?);
+        let end = match &hooks.socket {
+            Some(hook) => quinn::Endpoint::new_with_abstract_socket(
+                quinn::EndpointConfig::default(),
+                None,
+                hook(runtime.wrap_udp_socket(socket)?)?,
+                runtime.clone(),
+            )?,
+            None => quinn::Endpoint::new(
+                quinn::EndpointConfig::default(),
+                None,
+                socket,
+                runtime.clone(),
+            )?,
+        };
+        end.set_default_client_config(gen_client_cfg(cfg, hooks));
+        Ok(EndClient {
+            inner: end,
+            zero_rtt: cfg.zero_rtt,
+            runtime,
+            socket_hook: hooks.socket.clone(),
+        })
+    }
 }
 
 impl Deref for EndServer {
@@ -252,22 +326,15 @@ impl QuicClient for EndClient {
         cfg: &Self::SC,
         socket_factory: Arc<dyn SocketFactory>,
     ) -> SResult<Self> {
-        let runtime =
-            quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-        let end = quinn::Endpoint::new(
-            quinn::EndpointConfig::default(),
-            None,
-            std::net::UdpSocket::from(socket_factory.create_socket().await?),
-            runtime,
-        )?;
-        end.set_default_client_config(gen_client_cfg(cfg));
-        Ok(EndClient {
-            inner: end,
-            zero_rtt: cfg.zero_rtt,
-        })
+        Self::new_with_hooks(cfg, socket_factory, &ClientHooks::default()).await
     }
     fn rebind(&self, socket: UdpSocket) -> std::io::Result<()> {
-        self.inner.rebind(socket)
+        match &self.socket_hook {
+            Some(hook) => self
+                .inner
+                .rebind_abstract(hook(self.runtime.wrap_udp_socket(socket)?)?),
+            None => self.inner.rebind(socket),
+        }
     }
 
     type C = Connection;
@@ -288,7 +355,7 @@ fn var_int(value: u64) -> quinn::VarInt {
     quinn::VarInt::from_u64(value).unwrap_or(quinn::VarInt::MAX)
 }
 
-pub fn gen_client_cfg(cfg: &ShadowQuicClientCfg) -> quinn::ClientConfig {
+pub fn gen_client_cfg(cfg: &ShadowQuicClientCfg, hooks: &ClientHooks) -> quinn::ClientConfig {
     maybe_warn_cipher_suite_on_weak_arch(cfg);
 
     let root_store = RootCertStore {
@@ -393,9 +460,15 @@ pub fn gen_client_cfg(cfg: &ShadowQuicClientCfg) -> quinn::ClientConfig {
             tp_cfg.congestion_controller_factory(Arc::new(brutal_config))
         }
     };
-    let mut config = ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(crypto).expect("rustls config can't created"),
-    ));
+    let mut crypto: Arc<dyn quinn::crypto::ClientConfig> =
+        Arc::new(QuicClientConfig::try_from(crypto).expect("rustls config can't created"));
+    if let Some(hook) = &hooks.crypto {
+        crypto = hook(crypto);
+    }
+    if let Some(hook) = &hooks.transport {
+        hook(&mut tp_cfg);
+    }
+    let mut config = ClientConfig::new(crypto);
 
     config.transport_config(Arc::new(tp_cfg));
     config
@@ -656,5 +729,67 @@ impl From<quinn::ConnectError> for QuicErrorRepr {
 impl From<quinn::SendDatagramError> for QuicErrorRepr {
     fn from(value: quinn::SendDatagramError) -> Self {
         QuicErrorRepr::QuicSendDatagramError(format!("{}", value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    struct LoopbackFactory;
+
+    #[async_trait]
+    impl SocketFactory for LoopbackFactory {
+        async fn create_socket(&self) -> io::Result<Socket> {
+            let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+            socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())?;
+            Ok(socket)
+        }
+    }
+
+    #[tokio::test]
+    async fn client_hooks_are_applied() {
+        let sockets = Arc::new(AtomicUsize::new(0));
+        let cryptos = Arc::new(AtomicUsize::new(0));
+        let transports = Arc::new(AtomicUsize::new(0));
+        let hooks = ClientHooks {
+            socket: Some({
+                let sockets = sockets.clone();
+                Arc::new(move |socket| {
+                    sockets.fetch_add(1, Relaxed);
+                    Ok(socket)
+                })
+            }),
+            crypto: Some({
+                let cryptos = cryptos.clone();
+                Arc::new(move |crypto| {
+                    cryptos.fetch_add(1, Relaxed);
+                    crypto
+                })
+            }),
+            transport: Some({
+                let transports = transports.clone();
+                Arc::new(move |_: &mut TransportConfig| {
+                    transports.fetch_add(1, Relaxed);
+                })
+            }),
+        };
+
+        let end = EndClient::new_with_hooks(
+            &ShadowQuicClientCfg::default(),
+            Arc::new(LoopbackFactory),
+            &hooks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sockets.load(Relaxed), 1);
+        assert_eq!(cryptos.load(Relaxed), 1);
+        assert_eq!(transports.load(Relaxed), 1);
+
+        // Port hopping rebinds through the same socket hook.
+        end.rebind(UdpSocket::bind("127.0.0.1:0").unwrap()).unwrap();
+        assert_eq!(sockets.load(Relaxed), 2);
     }
 }
