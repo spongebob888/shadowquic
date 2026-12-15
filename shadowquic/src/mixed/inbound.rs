@@ -113,6 +113,14 @@ impl Inbound for MixedServer {
         let listener = TcpListener::from_std(socket.into())
             .map_err(|e| SError::SocksError(format!("failed to create TcpListener: {e}")))?;
 
+        if self.cfg.users.iter().any(|u| u.username.contains(':')) {
+            tracing::warn!(
+                event = "config:invalid_http_basic_username",
+                inbound = %self.cfg.tag,
+                "mixed inbound has a user whose username contains ':'; RFC 7617 Basic auth cannot authenticate it over HTTP"
+            );
+        }
+
         let http_users = self
             .cfg
             .users
