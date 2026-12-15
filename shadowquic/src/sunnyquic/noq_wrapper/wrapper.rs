@@ -3,6 +3,7 @@ use std::{io, net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 use tracing::Instrument;
 
 use super::{
+    bbr::BbrConfig,
     brutal::BrutalConfig,
     multi_socket::{MultiSocket, socket_alias},
 };
@@ -493,11 +494,7 @@ pub fn gen_client_cfg(cfg: &SunnyQuicClientCfg) -> noq::ClientConfig {
             tp_cfg.congestion_controller_factory(Arc::new(NewRenoConfig::default()))
         }
         CongestionControl::Bbr => {
-            warn!(
-                event = "recovery:controller_fallback",
-                "BBR is not implemented, fallback to BBR3"
-            );
-            tp_cfg.congestion_controller_factory(Arc::new(Bbr3Config::default()))
+            tp_cfg.congestion_controller_factory(Arc::new(BbrConfig::default()))
         }
         CongestionControl::Bbr3 => {
             tp_cfg.congestion_controller_factory(Arc::new(Bbr3Config::default()))
@@ -705,11 +702,7 @@ fn gen_server_config(
             tp_cfg.congestion_controller_factory(Arc::new(brutal_config))
         }
         CongestionControl::Bbr => {
-            warn!(
-                event = "recovery:controller_fallback",
-                "BBR is not implemented, fallback to BBR3"
-            );
-            tp_cfg.congestion_controller_factory(Arc::new(Bbr3Config::default()))
+            tp_cfg.congestion_controller_factory(Arc::new(BbrConfig::default()))
         }
         CongestionControl::Bbr3 => {
             tp_cfg.congestion_controller_factory(Arc::new(Bbr3Config::default()))

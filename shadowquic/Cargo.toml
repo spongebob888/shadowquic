@@ -55,7 +55,7 @@ tokio-console = ["dep:console-subscriber","tokio/tracing"]
 shadowquic-quinn = ["dep:quinn","dep:rustls_jls", "dep:quinn_proto","dep:rand"]
 sunnyquic-gm-quic = ["dep:gm-quic","dep:qevent","dep:qbase","dep:qunreliable", "dep:rustls","dep:rustls-native-certs","dep:notify"]
 # cost 3.6mb
-sunnyquic-noq = ["dep:noq", "dep:rustls", "dep:rustls-native-certs","dep:notify", "dep:noq-proto"]
+sunnyquic-noq = ["dep:noq", "dep:rustls", "dep:rustls-native-certs","dep:notify", "dep:noq-proto", "dep:rand", "dep:rand_pcg"]
 # cost 200k
 tproxy = ["dep:etherparse", "dep:libc"]
 tun = ["dep:tun-rs", "dep:smoltcp", "dep:ipnet"]
@@ -134,6 +134,7 @@ ipnet = { version = "2", features = ["serde"], optional = true }
 smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"], optional = true }
 hotpath = { version = "0.31.2", features = ["tokio"] }
 rand = {version  = "0.10.1", optional = true}
+rand_pcg = { version = "0.10", optional = true }
 
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "android"))'.dependencies]
