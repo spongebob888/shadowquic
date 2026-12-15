@@ -48,7 +48,7 @@ image = "ghcr.io/cross-rs/riscv64gc-unknown-linux-gnu:edge"
 
 [target.i686-unknown-freebsd]
 image = "ghcr.io/cross-rs/i686-unknown-freebsd:edge"
-pre-build = ["dpkg --add-architecture i386 && apt-get update && apt-get install --assume-yes --no-install-recommends libc6-dev-i386 lib32gcc-9-dev linux-libc-dev:i386"]
+pre-build = ["dpkg --add-architecture i386 && apt-get update && apt-get install --assume-yes --no-install-recommends libc6-dev-i386 lib32gcc-13-dev linux-libc-dev:i386"]
 env.passthrough = ["TARGET_SYS=FreeBSD", "CARGO_BUILD_BUILD_DIR=/target/cross-i686-freebsd"]
 
 [target.mips-unknown-linux-musl]
