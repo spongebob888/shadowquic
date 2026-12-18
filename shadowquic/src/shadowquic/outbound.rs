@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use std::{sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, OnceCell, SetOnce};
 use tracing::{Instrument, instrument};
 
@@ -34,7 +34,12 @@ fn port_hopping_interval(interval: u64, jitter: u64) -> u64 {
 pub struct ShadowQuicClient {
     pub quic_conn: Mutex<Option<ShadowQuicConn>>,
     pub config: ShadowQuicClientCfg,
-    pub quic_end: OnceCell<EndClient>,
+    /// Endpoint used for IPv4 remote addresses.
+    pub quic_end_v4: OnceCell<EndClient>,
+    /// Endpoint used for IPv6 remote addresses.
+    /// An endpoint bound to an IPv4 socket cannot connect to an IPv6 address,
+    /// so each address family keeps its own endpoint.
+    pub quic_end_v6: OnceCell<EndClient>,
     pub addr_resolver: Arc<dyn crate::dns::DnsService>,
     pub socket_factory: Arc<dyn SocketFactory>,
 }
@@ -52,7 +57,8 @@ impl ShadowQuicClient {
             .unwrap_or_else(|| panic!("dns resolver not found: {}", tag));
         Self {
             quic_conn: Mutex::new(None),
-            quic_end: OnceCell::new(),
+            quic_end_v4: OnceCell::new(),
+            quic_end_v6: OnceCell::new(),
             socket_factory: Arc::new(UdpSocketFactory {
                 addr: cfg.addr.clone(),
                 interface: cfg.socket_opt.bind_interface.clone(),
@@ -69,15 +75,41 @@ impl ShadowQuicClient {
         EndClient::new_with_socket_factory(&self.config, self.socket_factory.clone()).await
     }
 
+    /// Build a socket factory bound to the address family of the resolved remote
+    /// address. Creating the socket from the configured hostname can pick the other
+    /// family when DNS returns A and AAAA records in a different order.
+    fn socket_factory_for(&self, addr: SocketAddr) -> Arc<dyn SocketFactory> {
+        Arc::new(UdpSocketFactory {
+            addr: addr.to_string(),
+            interface: self.config.socket_opt.bind_interface.clone(),
+            fw_mark: self.config.socket_opt.fw_mark,
+            protect_path: self.config.protect_path.clone(),
+            try_dual_stack: false,
+            resolver: self.addr_resolver.clone(),
+        })
+    }
+
+    async fn init_endpoint_for(&self, addr: SocketAddr) -> Result<EndClient, SError> {
+        EndClient::new_with_socket_factory(&self.config, self.socket_factory_for(addr)).await
+    }
+
+    async fn endpoint_for(&self, addr: SocketAddr) -> Result<EndClient, SError> {
+        let cell = if addr.is_ipv6() {
+            &self.quic_end_v6
+        } else {
+            &self.quic_end_v4
+        };
+        let end = cell
+            .get_or_try_init(|| self.init_endpoint_for(addr))
+            .await?;
+        Ok(end.clone())
+    }
+
     pub async fn get_conn(&self) -> Result<ShadowQuicConn, SError> {
         let addr =
             crate::dns::resolve_destination(&*self.addr_resolver, &self.config.addr.parse()?, None)
                 .await?;
-        let end = self
-            .quic_end
-            .get_or_try_init(|| self.init_endpoint())
-            .await?
-            .clone();
+        let end = self.endpoint_for(addr).await?;
         let conn = end.connect(addr, &self.config.server_name).await?;
 
         let conn = SQConn::new(
@@ -104,7 +136,7 @@ impl ShadowQuicClient {
         if port_hopping.enable {
             let interval = *port_hopping.interval;
             let jitter = *port_hopping.interval_jitter;
-            let socket_factory = self.socket_factory.clone();
+            let socket_factory = self.socket_factory_for(addr);
 
             task.spawn(
                 async move {
@@ -249,7 +281,7 @@ impl Outbound for ShadowQuicClient {
 
 #[cfg(test)]
 mod tests {
-    use super::port_hopping_interval;
+    use super::*;
 
     #[test]
     fn port_hopping_interval_samples_within_jitter_range() {
@@ -257,6 +289,52 @@ mod tests {
             let ms = port_hopping_interval(1000, 500);
             assert!((1000..=1500).contains(&ms), "sampled {ms} out of range");
         }
+    }
+
+    #[tokio::test]
+    async fn endpoint_cache_is_keyed_by_remote_address_family() {
+        let cfg = ShadowQuicClientCfg {
+            addr: "127.0.0.1:9".into(),
+            server_name: "localhost".into(),
+            username: "u".into(),
+            password: "p".into(),
+            ..Default::default()
+        };
+        let client = ShadowQuicClient::new(cfg, Arc::new(ResolverManager::new()));
+        let v4_addr: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let v6_addr: SocketAddr = "[::1]:9".parse().unwrap();
+
+        let v4 = client.endpoint_for(v4_addr).await.unwrap();
+        let v6 = client.endpoint_for(v6_addr).await.unwrap();
+        let v4_local = v4.local_addr().unwrap();
+        let v6_local = v6.local_addr().unwrap();
+
+        // The configured server address is IPv4, but an IPv6 remote still needs an
+        // IPv6-capable endpoint, otherwise quinn rejects the connect with
+        // InvalidRemoteAddress.
+        assert!(v4_local.is_ipv4(), "IPv4 endpoint bound to {v4_local}");
+        assert!(v6_local.is_ipv6(), "IPv6 endpoint bound to {v6_local}");
+        assert_ne!(v4_local, v6_local);
+
+        // Same family reuses the cached endpoint.
+        assert_eq!(
+            client
+                .endpoint_for(v4_addr)
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap(),
+            v4_local
+        );
+        assert_eq!(
+            client
+                .endpoint_for(v6_addr)
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap(),
+            v6_local
+        );
     }
 
     #[test]
