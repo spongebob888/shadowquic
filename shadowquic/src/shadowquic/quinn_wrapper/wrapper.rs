@@ -70,6 +70,13 @@ pub struct EndClient {
     zero_rtt: bool,
 }
 
+impl EndClient {
+    /// Local address of the endpoint's UDP socket.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+}
+
 impl Deref for EndServer {
     type Target = quinn::Endpoint;
 
