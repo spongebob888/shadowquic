@@ -40,6 +40,7 @@ pub mod direct;
 pub mod dns;
 mod drop_outbound;
 pub mod error;
+pub mod fec;
 #[cfg(feature = "mixed")]
 pub mod http;
 #[cfg(feature = "mixed")]

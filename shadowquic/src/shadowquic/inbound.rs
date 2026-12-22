@@ -29,6 +29,7 @@ pub struct ShadowQuicServer {
     request: Receiver<ProxyRequest>,
     /// Shared with the manager's observer map when registering this inbound.
     pub observer: Arc<Observer>,
+    fec: Option<crate::fec::FecConfig>,
 }
 
 struct ShadowQuicUserManager {
@@ -175,6 +176,13 @@ impl UserManager for ShadowQuicUserManager {
 
 impl ShadowQuicServer {
     pub async fn new(mut cfg: ShadowQuicServerCfg) -> Result<Self, SError> {
+        cfg.validate()?;
+        let fec = cfg
+            .experimental
+            .as_ref()
+            .and_then(|exp| exp.fec.as_ref())
+            .map(crate::fec::FecConfig::from_cfg)
+            .transpose()?;
         let (send, recv) = channel::<ProxyRequest>(10);
 
         let store = match &cfg.user_store {
@@ -206,6 +214,7 @@ impl ShadowQuicServer {
             request_sender: send,
             request: recv,
             observer,
+            fec,
         })
     }
 
@@ -276,6 +285,9 @@ impl Inbound for ShadowQuicServer {
             .recv()
             .await
             .ok_or(SError::InboundUnavailable)?;
+        if let (Some(fec), ProxyRequest::Udp(udp)) = (&self.fec, &mut req) {
+            fec.wrap_inbound_session(udp);
+        }
         {
             let config = self.user_manager.config.read().await;
             let context = req.user_context_mut();

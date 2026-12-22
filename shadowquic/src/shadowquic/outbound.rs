@@ -37,9 +37,17 @@ pub struct ShadowQuicClient {
     pub quic_end: OnceCell<EndClient>,
     pub addr_resolver: Arc<dyn crate::dns::DnsService>,
     pub socket_factory: Arc<dyn SocketFactory>,
+    fec: Option<crate::fec::FecConfig>,
 }
 impl ShadowQuicClient {
     pub fn new(cfg: ShadowQuicClientCfg, resolver_manager: Arc<ResolverManager>) -> Self {
+        let fec = cfg
+            .experimental
+            .as_ref()
+            .and_then(|exp| exp.fec.as_ref())
+            .map(|fec_cfg| {
+                crate::fec::FecConfig::from_cfg(fec_cfg).expect("invalid FEC configuration")
+            });
         #[cfg(feature = "dns-server")]
         let tag = cfg
             .addr_resolver
@@ -63,6 +71,7 @@ impl ShadowQuicClient {
             }),
             addr_resolver,
             config: cfg,
+            fec,
         }
     }
     pub async fn init_endpoint(&self) -> Result<EndClient, SError> {
@@ -230,12 +239,15 @@ impl UserManager for ShadowQuicClient {
 #[async_trait]
 impl Outbound for ShadowQuicClient {
     #[instrument(name = "outbound", skip_all, fields(tag = %self.config.tag))]
-    async fn handle(&self, req: crate::ProxyRequest) -> Result<(), crate::error::SError> {
+    async fn handle(&self, mut req: crate::ProxyRequest) -> Result<(), crate::error::SError> {
         let conn = tokio::time::timeout(std::time::Duration::from_secs(10), self.prepare_conn())
             .await
             .map_err(std::io::Error::from)??;
 
         let over_stream = self.config.over_stream;
+        if let (Some(fec), crate::ProxyRequest::Udp(udp)) = (&self.fec, &mut req) {
+            fec.wrap_outbound_session(udp);
+        }
         outbound::handle_request(
             req,
             conn.sq_conn,

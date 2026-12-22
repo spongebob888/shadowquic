@@ -21,15 +21,15 @@ The config should be in shadowquic experimental field and doesn't provide future
 
 The FEC HEADER format for source symlbol:
 
-| LEN | RESERVED | SYMBOL_ID | BLOCK_ID |
-| u16 |    u8    |    u8     |    u40   |
+| RESERVED | SYMBOL_ID | BLOCK_ID | LEN |
+|    u8    |    u8     |    u40   | u16 |
 
 The RESERVED is always 0.
 
 The FEC HEADER format for parity symbol:
 
-| LEN | K_EFF | SYMBOL_ID | BLOCK_ID |
-| u16 |  u8   |    u8     |    u40   |
+| K_EFF | SYMBOL_ID | BLOCK_ID | LEN |
+|  u8   |    u8     |    u40   | u16 |
 
 For a RS(n,k) code book. symbol_id 0..k-1 is for source symbol and k,k+1,...,n-1 is for pairity code. The K_EFF is the effective number of
 symbols in this block. BLOCK_ID will wraps to 0 after 2^40 - 1. Note that LEN field should be encoded
