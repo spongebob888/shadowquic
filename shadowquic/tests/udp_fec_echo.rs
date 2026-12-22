@@ -158,6 +158,7 @@ async fn udp_over_datagram_with_fec_recovers_from_bidirectional_packet_loss() {
     })
     .await
     .unwrap();
+    let server_fec = sq_server.fec_counter().cloned().unwrap();
     let server = Manager::single(Box::new(sq_server), Arc::new(DirectOut::default()));
     tokio::spawn(server.run());
 
@@ -189,6 +190,7 @@ async fn udp_over_datagram_with_fec_recovers_from_bidirectional_packet_loss() {
         },
         Arc::new(shadowquic::dns::ResolverManager::new()),
     );
+    let client_fec = sq_client.fec_counter().cloned().unwrap();
     let client = Manager::single(Box::new(socks_server), Arc::new(sq_client));
     tokio::spawn(client.run());
 
@@ -311,4 +313,23 @@ async fn udp_over_datagram_with_fec_recovers_from_bidirectional_packet_loss() {
     expected_b.sort();
     got_b.sort();
     assert_eq!(got_b, expected_b);
+
+    let expected_total = (1 + total_packets) as u64; // warmup + A + B
+    let client_stats = client_fec.snapshot();
+    let server_stats = server_fec.snapshot();
+    assert_eq!(client_stats.source_sent, expected_total);
+    assert!(client_stats.parity_sent > 0);
+    assert_eq!(
+        client_stats.source_received + client_stats.source_recovered,
+        expected_total
+    );
+    assert!(client_stats.source_recovered > 0);
+
+    assert_eq!(server_stats.source_sent, expected_total);
+    assert!(server_stats.parity_sent > 0);
+    assert_eq!(
+        server_stats.source_received + server_stats.source_recovered,
+        expected_total
+    );
+    assert!(server_stats.source_recovered > 0);
 }

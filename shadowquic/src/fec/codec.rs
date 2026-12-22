@@ -119,6 +119,21 @@ impl AddrEncoderState {
     }
 }
 
+/// An encoded FEC wire packet along with whether it is a parity symbol.
+#[derive(Clone, Debug)]
+pub(crate) struct EncodedPacket {
+    pub bytes: Bytes,
+    pub is_parity: bool,
+}
+
+/// Output of decoding a single incoming FEC wire packet.
+#[derive(Debug, Default)]
+pub(crate) struct DecodeOutput {
+    pub packets: Vec<Bytes>,
+    pub source_received: u64,
+    pub source_recovered: u64,
+}
+
 /// Per-`SocksAddr` systematic FEC encoder.
 pub(crate) struct MultiAddrFecEncoder {
     codebook: Arc<ReedSolomonCodebook>,
@@ -145,7 +160,7 @@ impl MultiAddrFecEncoder {
         payload: Bytes,
         addr: &SocksAddr,
         now: Instant,
-    ) -> Result<Vec<Bytes>, SError> {
+    ) -> Result<Vec<EncodedPacket>, SError> {
         if payload.len() > u16::MAX as usize {
             return Err(SError::ProtocolViolation);
         }
@@ -166,40 +181,59 @@ impl MultiAddrFecEncoder {
         let src_packet = encode_source_packet(&payload, symbol_id, block_id)?;
         state.coded_sources.push(src_packet.slice(FEC_META_LEN..));
 
+        let src_encoded = EncodedPacket {
+            bytes: src_packet,
+            is_parity: false,
+        };
         if state.coded_sources.len() == k as usize || self.flush_timeout.is_zero() {
             let parities = state.flush_block(&self.codebook);
             let mut out = Vec::with_capacity(1 + parities.len());
-            out.push(src_packet);
-            out.extend(parities);
+            out.push(src_encoded);
+            out.extend(parities.into_iter().map(|bytes| EncodedPacket {
+                bytes,
+                is_parity: true,
+            }));
             Ok(out)
         } else {
             if symbol_id == 0 {
                 state.deadline = Some(now + self.flush_timeout);
             }
-            Ok(vec![src_packet])
+            Ok(vec![src_encoded])
         }
     }
 
-    pub fn flush_expired(&mut self, now: Instant) -> Vec<(Bytes, SocksAddr)> {
+    pub fn flush_expired(&mut self, now: Instant) -> Vec<(EncodedPacket, SocksAddr)> {
         let mut out = Vec::new();
         for (addr, state) in &mut self.addrs {
             if state.deadline.is_some_and(|deadline| deadline <= now)
                 && !state.coded_sources.is_empty()
             {
-                for parity in state.flush_block(&self.codebook) {
-                    out.push((parity, addr.clone()));
+                for bytes in state.flush_block(&self.codebook) {
+                    out.push((
+                        EncodedPacket {
+                            bytes,
+                            is_parity: true,
+                        },
+                        addr.clone(),
+                    ));
                 }
             }
         }
         out
     }
 
-    pub fn flush_all(&mut self) -> Vec<(Bytes, SocksAddr)> {
+    pub fn flush_all(&mut self) -> Vec<(EncodedPacket, SocksAddr)> {
         let mut out = Vec::new();
         for (addr, state) in &mut self.addrs {
             if !state.coded_sources.is_empty() {
-                for parity in state.flush_block(&self.codebook) {
-                    out.push((parity, addr.clone()));
+                for bytes in state.flush_block(&self.codebook) {
+                    out.push((
+                        EncodedPacket {
+                            bytes,
+                            is_parity: true,
+                        },
+                        addr.clone(),
+                    ));
                 }
             }
         }
@@ -356,14 +390,14 @@ impl AddrDecoderState {
         self.highest_block_id.wrapping_sub(block_id) & MAX_BLOCK_ID
     }
 
-    fn on_packet(&mut self, codebook: &ReedSolomonCodebook, pkt: Bytes) -> Vec<Bytes> {
+    fn on_packet(&mut self, codebook: &ReedSolomonCodebook, pkt: Bytes) -> DecodeOutput {
         if pkt.len() < FEC_HEADER_LEN {
             debug!(
                 event = "fec:invalid_packet_dropped",
                 len = pkt.len(),
                 "dropping truncated FEC packet"
             );
-            return Vec::new();
+            return DecodeOutput::default();
         }
 
         let byte0 = pkt[0];
@@ -375,7 +409,7 @@ impl AddrDecoderState {
                 n = codebook.n(),
                 "dropping FEC packet with out-of-range symbol_id"
             );
-            return Vec::new();
+            return DecodeOutput::default();
         }
 
         let block_id = decode_u40_be(&pkt[2..FEC_META_LEN]);
@@ -391,7 +425,7 @@ impl AddrDecoderState {
                     reserved = byte0,
                     "dropping source FEC packet with non-zero reserved byte"
                 );
-                return Vec::new();
+                return DecodeOutput::default();
             }
             let declared_len = u16::from_be_bytes(len_bytes) as usize;
             if body.len() != declared_len {
@@ -401,7 +435,7 @@ impl AddrDecoderState {
                     actual_len = body.len(),
                     "dropping source FEC packet with mismatched length"
                 );
-                return Vec::new();
+                return DecodeOutput::default();
             }
         } else {
             let k_eff = byte0;
@@ -412,7 +446,7 @@ impl AddrDecoderState {
                     k = codebook.k(),
                     "dropping parity FEC packet with invalid k_eff"
                 );
-                return Vec::new();
+                return DecodeOutput::default();
             }
         }
 
@@ -439,13 +473,13 @@ impl AddrDecoderState {
         } else {
             let age = self.block_age(block_id);
             if age >= COMPLETED_WINDOW {
-                return Vec::new();
+                return DecodeOutput::default();
             }
             age
         };
 
         if (self.completed_mask & (1u128 << age)) != 0 {
-            return Vec::new();
+            return DecodeOutput::default();
         }
 
         if !self.active_blocks.contains_key(&block_id)
@@ -479,15 +513,19 @@ impl AddrDecoderState {
                     symbol_id,
                     "dropping source FEC packet inconsistent with block parity metadata"
                 );
-                return Vec::new();
+                return DecodeOutput::default();
             }
             if block.sources[idx].is_some() {
-                return Vec::new();
+                return DecodeOutput::default();
             }
 
             block.sources[idx] = Some(coded);
             block.source_count += 1;
-            let mut out = vec![body];
+            let mut out = DecodeOutput {
+                packets: vec![body],
+                source_received: 1,
+                source_recovered: 0,
+            };
 
             let target_k = block.k_eff.unwrap_or(k) as usize;
             if block.source_count == target_k {
@@ -501,7 +539,8 @@ impl AddrDecoderState {
             {
                 match recover_missing(codebook, block) {
                     Ok(recovered) => {
-                        out.extend(recovered);
+                        out.source_recovered = recovered.len() as u64;
+                        out.packets.extend(recovered);
                         self.completed_mask |= 1u128 << age;
                     }
                     Err(_) => {
@@ -534,10 +573,10 @@ impl AddrDecoderState {
                     k_eff,
                     "dropping parity FEC packet inconsistent with block state"
                 );
-                return Vec::new();
+                return DecodeOutput::default();
             }
             if block.parities[p_idx].is_some() {
-                return Vec::new();
+                return DecodeOutput::default();
             }
 
             block.k_eff = Some(k_eff);
@@ -546,7 +585,7 @@ impl AddrDecoderState {
             if block.source_count == k_eff as usize {
                 self.completed_mask |= 1u128 << age;
                 self.active_blocks.remove(&block_id);
-                return Vec::new();
+                return DecodeOutput::default();
             }
 
             block.parities[p_idx] = Some(coded);
@@ -556,20 +595,25 @@ impl AddrDecoderState {
                 let out = match recover_missing(codebook, block) {
                     Ok(recovered) => {
                         self.completed_mask |= 1u128 << age;
-                        recovered
+                        let count = recovered.len() as u64;
+                        DecodeOutput {
+                            packets: recovered,
+                            source_received: 0,
+                            source_recovered: count,
+                        }
                     }
                     Err(_) => {
                         debug!(
                             event = "fec:block_recovery_failed",
                             block_id, "dropping inconsistent FEC block during recovery"
                         );
-                        Vec::new()
+                        DecodeOutput::default()
                     }
                 };
                 self.active_blocks.remove(&block_id);
                 return out;
             }
-            Vec::new()
+            DecodeOutput::default()
         }
     }
 }
@@ -590,7 +634,7 @@ impl MultiAddrFecDecoder {
         }
     }
 
-    pub fn decode(&mut self, pkt: Bytes, addr: &SocksAddr) -> Vec<Bytes> {
+    pub fn decode(&mut self, pkt: Bytes, addr: &SocksAddr) -> DecodeOutput {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         if !self.addrs.contains_key(addr)

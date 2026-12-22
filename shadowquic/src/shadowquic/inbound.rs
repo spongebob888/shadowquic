@@ -218,6 +218,14 @@ impl ShadowQuicServer {
         })
     }
 
+    pub fn fec_counter(&self) -> Option<&Arc<crate::fec::FecCounter>> {
+        self.fec.as_ref().map(crate::fec::FecConfig::counter)
+    }
+
+    pub fn fec_stats(&self) -> Option<crate::fec::FecStats> {
+        self.fec.as_ref().map(crate::fec::FecConfig::stats)
+    }
+
     /// Periodically flush users and traffic stats to the user store,
     /// so stats survive unexpected crashes.
     async fn spawn_store_flush(&self) {

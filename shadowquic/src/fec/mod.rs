@@ -19,7 +19,7 @@ use tokio::{
     task::AbortHandle,
     time::Instant,
 };
-use tracing::Instrument;
+use tracing::{Instrument, info};
 
 use crate::{
     AnyUdpRecv, AnyUdpSend, UdpRecv, UdpSend, UdpSession, config::FecCfg, error::SError,
@@ -29,13 +29,225 @@ use crate::{
 pub use codec::{FEC_HEADER_LEN, MAX_BLOCK_ID, effective_parity_count};
 pub use reed_solomon::ReedSolomonCodebook;
 
-use codec::{MultiAddrFecDecoder, MultiAddrFecEncoder};
+use codec::{EncodedPacket, MultiAddrFecDecoder, MultiAddrFecEncoder};
 
-/// Shared, pre-validated FEC parameters and codebook.
+#[cfg(target_has_atomic = "64")]
+mod atomic {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[derive(Debug, Default)]
+    pub(super) struct CounterU64(AtomicU64);
+
+    impl CounterU64 {
+        #[inline]
+        pub fn add(&self, n: u64) {
+            self.0.fetch_add(n, Ordering::Relaxed);
+        }
+
+        #[inline]
+        pub fn load(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+}
+
+#[cfg(all(not(target_has_atomic = "64"), feature = "statistics"))]
+mod atomic {
+    use portable_atomic::{AtomicU64, Ordering};
+
+    #[derive(Debug, Default)]
+    pub(super) struct CounterU64(AtomicU64);
+
+    impl CounterU64 {
+        #[inline]
+        pub fn add(&self, n: u64) {
+            self.0.fetch_add(n, Ordering::Relaxed);
+        }
+
+        #[inline]
+        pub fn load(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+}
+
+#[cfg(all(not(target_has_atomic = "64"), not(feature = "statistics")))]
+mod atomic {
+    use std::sync::Mutex;
+
+    #[derive(Debug, Default)]
+    pub(super) struct CounterU64(Mutex<u64>);
+
+    impl CounterU64 {
+        #[inline]
+        pub fn add(&self, n: u64) {
+            *self.0.lock().unwrap() += n;
+        }
+
+        #[inline]
+        pub fn load(&self) -> u64 {
+            *self.0.lock().unwrap()
+        }
+    }
+}
+
+/// Point-in-time snapshot of UDP FEC symbol counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FecStats {
+    pub source_sent: u64,
+    pub parity_sent: u64,
+    pub source_received: u64,
+    pub source_recovered: u64,
+}
+
+/// Thread-safe counter tracking FEC symbols sent, received, and recovered.
+#[derive(Debug, Default)]
+pub struct FecCounter {
+    source_sent: atomic::CounterU64,
+    parity_sent: atomic::CounterU64,
+    source_received: atomic::CounterU64,
+    source_recovered: atomic::CounterU64,
+}
+
+impl FecCounter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn source_sent(&self) -> u64 {
+        self.source_sent.load()
+    }
+
+    #[inline]
+    pub fn parity_sent(&self) -> u64 {
+        self.parity_sent.load()
+    }
+
+    #[inline]
+    pub fn source_received(&self) -> u64 {
+        self.source_received.load()
+    }
+
+    #[inline]
+    pub fn source_recovered(&self) -> u64 {
+        self.source_recovered.load()
+    }
+
+    pub fn snapshot(&self) -> FecStats {
+        FecStats {
+            source_sent: self.source_sent(),
+            parity_sent: self.parity_sent(),
+            source_received: self.source_received(),
+            source_recovered: self.source_recovered(),
+        }
+    }
+
+    #[inline]
+    fn record_sent(&self, is_parity: bool) {
+        if is_parity {
+            self.parity_sent.add(1);
+        } else {
+            self.source_sent.add(1);
+        }
+    }
+
+    #[inline]
+    fn record_decoded(&self, source_received: u64, source_recovered: u64) {
+        if source_received > 0 {
+            self.source_received.add(source_received);
+        }
+        if source_recovered > 0 {
+            self.source_recovered.add(source_recovered);
+        }
+    }
+}
+
+struct SessionCounterGuard {
+    session: FecCounter,
+    total: Arc<FecCounter>,
+}
+
+impl SessionCounterGuard {
+    fn new(total: Arc<FecCounter>) -> Arc<Self> {
+        Arc::new(Self {
+            session: FecCounter::new(),
+            total,
+        })
+    }
+
+    #[inline]
+    fn record_sent(&self, is_parity: bool) {
+        self.session.record_sent(is_parity);
+        self.total.record_sent(is_parity);
+    }
+
+    #[inline]
+    fn record_decoded(&self, source_received: u64, source_recovered: u64) {
+        self.session
+            .record_decoded(source_received, source_recovered);
+        self.total.record_decoded(source_received, source_recovered);
+    }
+}
+
+impl Drop for SessionCounterGuard {
+    fn drop(&mut self) {
+        let stats = self.session.snapshot();
+        if stats.source_sent > 0
+            || stats.parity_sent > 0
+            || stats.source_received > 0
+            || stats.source_recovered > 0
+        {
+            info!(
+                event = "fec:session_stats",
+                source_sent = stats.source_sent,
+                parity_sent = stats.parity_sent,
+                source_received = stats.source_received,
+                source_recovered = stats.source_recovered,
+                "udp fec session stats",
+            );
+        }
+    }
+}
+
+#[derive(Clone)]
+enum CounterSink {
+    Total(Arc<FecCounter>),
+    Session(Arc<SessionCounterGuard>),
+}
+
+impl CounterSink {
+    #[inline]
+    fn record_sent(&self, is_parity: bool) {
+        match self {
+            Self::Total(c) => c.record_sent(is_parity),
+            Self::Session(g) => g.record_sent(is_parity),
+        }
+    }
+
+    #[inline]
+    fn record_decoded(&self, source_received: u64, source_recovered: u64) {
+        match self {
+            Self::Total(c) => c.record_decoded(source_received, source_recovered),
+            Self::Session(g) => g.record_decoded(source_received, source_recovered),
+        }
+    }
+
+    #[inline]
+    fn total_counter(&self) -> &Arc<FecCounter> {
+        match self {
+            Self::Total(c) => c,
+            Self::Session(g) => &g.total,
+        }
+    }
+}
+
+/// Shared, pre-validated FEC parameters, codebook, and cumulative symbol counter.
 #[derive(Clone, Debug)]
 pub struct FecConfig {
     codebook: Arc<ReedSolomonCodebook>,
     flush_timeout: Duration,
+    counter: Arc<FecCounter>,
 }
 
 impl FecConfig {
@@ -47,6 +259,7 @@ impl FecConfig {
                 Ok(Self {
                     codebook,
                     flush_timeout: Duration::from_millis(*rs.flush_timeout),
+                    counter: Arc::new(FecCounter::new()),
                 })
             }
         }
@@ -57,7 +270,13 @@ impl FecConfig {
         Ok(Self {
             codebook,
             flush_timeout,
+            counter: Arc::new(FecCounter::new()),
         })
+    }
+
+    pub fn with_counter(mut self, counter: Arc<FecCounter>) -> Self {
+        self.counter = counter;
+        self
     }
 
     #[inline]
@@ -70,31 +289,60 @@ impl FecConfig {
         self.flush_timeout
     }
 
+    #[inline]
+    pub fn counter(&self) -> &Arc<FecCounter> {
+        &self.counter
+    }
+
+    #[inline]
+    pub fn stats(&self) -> FecStats {
+        self.counter.snapshot()
+    }
+
     /// Wrap a transport `(UdpSend, UdpRecv)` pair so outgoing packets are FEC-encoded
     /// and incoming FEC packets are decoded back to raw UDP payloads.
     pub fn wrap_transport(&self, send: AnyUdpSend, recv: AnyUdpRecv) -> (AnyUdpSend, AnyUdpRecv) {
+        let sink = CounterSink::Session(SessionCounterGuard::new(self.counter.clone()));
         (
-            Arc::new(FecEncodeSend::new(send, self.clone())),
-            Box::new(FecDecodeRecv::new(recv, self.clone())),
+            Arc::new(FecEncodeSend::with_sink(send, self.clone(), sink.clone())),
+            Box::new(FecDecodeRecv::with_sink(recv, self.clone(), sink)),
         )
     }
 
     /// Wrap an inbound [`UdpSession`] accepted from an FEC-protected transport:
     /// `session.recv` is FEC-decoded and `session.send` is FEC-encoded.
     pub fn wrap_inbound_session(&self, session: &mut UdpSession) {
+        let sink = CounterSink::Session(SessionCounterGuard::new(self.counter.clone()));
         let placeholder_recv: AnyUdpRecv = Box::new(ClosedUdpRecv);
         let raw_recv = std::mem::replace(&mut session.recv, placeholder_recv);
-        session.recv = Box::new(FecDecodeRecv::new(raw_recv, self.clone()));
-        session.send = Arc::new(FecEncodeSend::new(session.send.clone(), self.clone()));
+        session.recv = Box::new(FecDecodeRecv::with_sink(
+            raw_recv,
+            self.clone(),
+            sink.clone(),
+        ));
+        session.send = Arc::new(FecEncodeSend::with_sink(
+            session.send.clone(),
+            self.clone(),
+            sink,
+        ));
     }
 
     /// Wrap an outbound [`UdpSession`] before handing it to an FEC-protected transport:
     /// `session.recv` is FEC-encoded and `session.send` is FEC-decoded.
     pub fn wrap_outbound_session(&self, session: &mut UdpSession) {
+        let sink = CounterSink::Session(SessionCounterGuard::new(self.counter.clone()));
         let placeholder_recv: AnyUdpRecv = Box::new(ClosedUdpRecv);
         let raw_recv = std::mem::replace(&mut session.recv, placeholder_recv);
-        session.recv = Box::new(FecEncodeRecv::new(raw_recv, self.clone()));
-        session.send = Arc::new(FecDecodeSend::new(session.send.clone(), self.clone()));
+        session.recv = Box::new(FecEncodeRecv::with_sink(
+            raw_recv,
+            self.clone(),
+            sink.clone(),
+        ));
+        session.send = Arc::new(FecDecodeSend::with_sink(
+            session.send.clone(),
+            self.clone(),
+            sink,
+        ));
     }
 }
 
@@ -114,10 +362,16 @@ pub struct FecEncodeSend<S: UdpSend + ?Sized + 'static = dyn UdpSend> {
     encoder: Arc<Mutex<MultiAddrFecEncoder>>,
     notify: Arc<Notify>,
     flush_abort: AbortHandle,
+    counter: CounterSink,
 }
 
 impl<S: UdpSend + ?Sized + 'static> FecEncodeSend<S> {
     pub fn new(inner: Arc<S>, config: FecConfig) -> Self {
+        let sink = CounterSink::Total(config.counter.clone());
+        Self::with_sink(inner, config, sink)
+    }
+
+    fn with_sink(inner: Arc<S>, config: FecConfig, counter: CounterSink) -> Self {
         let encoder = Arc::new(Mutex::new(MultiAddrFecEncoder::new(
             config.codebook,
             config.flush_timeout,
@@ -126,6 +380,7 @@ impl<S: UdpSend + ?Sized + 'static> FecEncodeSend<S> {
         let weak_inner = Arc::downgrade(&inner);
         let encoder_bg = encoder.clone();
         let notify_bg = notify.clone();
+        let counter_bg = counter.clone();
 
         let join_handle = tokio::spawn(
             async move {
@@ -149,9 +404,10 @@ impl<S: UdpSend + ?Sized + 'static> FecEncodeSend<S> {
                     };
                     let expired = encoder_bg.lock().unwrap().flush_expired(Instant::now());
                     for (pkt, addr) in expired {
-                        if inner.send_to(pkt, addr).await.is_err() {
+                        if inner.send_to(pkt.bytes, addr).await.is_err() {
                             break;
                         }
+                        counter_bg.record_sent(pkt.is_parity);
                     }
                 }
             }
@@ -163,7 +419,18 @@ impl<S: UdpSend + ?Sized + 'static> FecEncodeSend<S> {
             encoder,
             notify,
             flush_abort: join_handle.abort_handle(),
+            counter,
         }
+    }
+
+    #[inline]
+    pub fn counter(&self) -> &Arc<FecCounter> {
+        self.counter.total_counter()
+    }
+
+    #[inline]
+    pub fn stats(&self) -> FecStats {
+        self.counter().snapshot()
     }
 }
 
@@ -188,7 +455,8 @@ impl<S: UdpSend + ?Sized + 'static> UdpSend for FecEncodeSend<S> {
             self.notify.notify_one();
         }
         for pkt in packets {
-            self.inner.send_to(pkt, addr.clone()).await?;
+            self.inner.send_to(pkt.bytes, addr.clone()).await?;
+            self.counter.record_sent(pkt.is_parity);
         }
         Ok(payload_len)
     }
@@ -200,15 +468,32 @@ pub struct FecDecodeRecv<R: UdpRecv + ?Sized + 'static = dyn UdpRecv> {
     inner: Box<R>,
     decoder: MultiAddrFecDecoder,
     pending: VecDeque<(Bytes, SocksAddr)>,
+    counter: CounterSink,
 }
 
 impl<R: UdpRecv + ?Sized + 'static> FecDecodeRecv<R> {
     pub fn new(inner: Box<R>, config: FecConfig) -> Self {
+        let sink = CounterSink::Total(config.counter.clone());
+        Self::with_sink(inner, config, sink)
+    }
+
+    fn with_sink(inner: Box<R>, config: FecConfig, counter: CounterSink) -> Self {
         Self {
             inner,
             decoder: MultiAddrFecDecoder::new(config.codebook),
             pending: VecDeque::new(),
+            counter,
         }
+    }
+
+    #[inline]
+    pub fn counter(&self) -> &Arc<FecCounter> {
+        self.counter.total_counter()
+    }
+
+    #[inline]
+    pub fn stats(&self) -> FecStats {
+        self.counter().snapshot()
     }
 }
 
@@ -220,7 +505,10 @@ impl<R: UdpRecv + ?Sized + 'static> UdpRecv for FecDecodeRecv<R> {
                 return Ok(item);
             }
             let (fec_pkt, addr) = self.inner.recv_from().await?;
-            let mut outputs = self.decoder.decode(fec_pkt, &addr).into_iter();
+            let decoded = self.decoder.decode(fec_pkt, &addr);
+            self.counter
+                .record_decoded(decoded.source_received, decoded.source_recovered);
+            let mut outputs = decoded.packets.into_iter();
             if let Some(first) = outputs.next() {
                 for rest in outputs {
                     self.pending.push_back((rest, addr.clone()));
@@ -238,12 +526,22 @@ pub struct FecEncodeRecv {
     rx: mpsc::Receiver<Result<(Bytes, SocksAddr), SError>>,
     reader_abort: AbortHandle,
     encoder: MultiAddrFecEncoder,
-    pending: VecDeque<(Bytes, SocksAddr)>,
+    pending: VecDeque<(EncodedPacket, SocksAddr)>,
     terminal_err: Option<SError>,
+    counter: CounterSink,
 }
 
 impl FecEncodeRecv {
-    pub fn new<R: UdpRecv + ?Sized + 'static>(mut inner: Box<R>, config: FecConfig) -> Self {
+    pub fn new<R: UdpRecv + ?Sized + 'static>(inner: Box<R>, config: FecConfig) -> Self {
+        let sink = CounterSink::Total(config.counter.clone());
+        Self::with_sink(inner, config, sink)
+    }
+
+    fn with_sink<R: UdpRecv + ?Sized + 'static>(
+        mut inner: Box<R>,
+        config: FecConfig,
+        counter: CounterSink,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(1);
         let join_handle = tokio::spawn(
             async move {
@@ -263,7 +561,18 @@ impl FecEncodeRecv {
             encoder: MultiAddrFecEncoder::new(config.codebook, config.flush_timeout),
             pending: VecDeque::new(),
             terminal_err: None,
+            counter,
         }
+    }
+
+    #[inline]
+    pub fn counter(&self) -> &Arc<FecCounter> {
+        self.counter.total_counter()
+    }
+
+    #[inline]
+    pub fn stats(&self) -> FecStats {
+        self.counter().snapshot()
     }
 }
 
@@ -277,8 +586,9 @@ impl Drop for FecEncodeRecv {
 impl UdpRecv for FecEncodeRecv {
     async fn recv_from(&mut self) -> Result<(Bytes, SocksAddr), SError> {
         loop {
-            if let Some(item) = self.pending.pop_front() {
-                return Ok(item);
+            if let Some((pkt, addr)) = self.pending.pop_front() {
+                self.counter.record_sent(pkt.is_parity);
+                return Ok((pkt.bytes, addr));
             }
             if let Some(err) = self.terminal_err.take() {
                 return Err(err);
@@ -309,7 +619,8 @@ impl UdpRecv for FecEncodeRecv {
                         for rest in iter {
                             self.pending.push_back((rest, addr.clone()));
                         }
-                        return Ok((first, addr));
+                        self.counter.record_sent(first.is_parity);
+                        return Ok((first.bytes, addr));
                     }
                 }
                 Some(Err(err)) => {
@@ -340,14 +651,31 @@ impl UdpRecv for FecEncodeRecv {
 pub struct FecDecodeSend<S: UdpSend + ?Sized + 'static = dyn UdpSend> {
     inner: Arc<S>,
     decoder: Mutex<MultiAddrFecDecoder>,
+    counter: CounterSink,
 }
 
 impl<S: UdpSend + ?Sized + 'static> FecDecodeSend<S> {
     pub fn new(inner: Arc<S>, config: FecConfig) -> Self {
+        let sink = CounterSink::Total(config.counter.clone());
+        Self::with_sink(inner, config, sink)
+    }
+
+    fn with_sink(inner: Arc<S>, config: FecConfig, counter: CounterSink) -> Self {
         Self {
             inner,
             decoder: Mutex::new(MultiAddrFecDecoder::new(config.codebook)),
+            counter,
         }
+    }
+
+    #[inline]
+    pub fn counter(&self) -> &Arc<FecCounter> {
+        self.counter.total_counter()
+    }
+
+    #[inline]
+    pub fn stats(&self) -> FecStats {
+        self.counter().snapshot()
     }
 }
 
@@ -382,7 +710,10 @@ impl<S: UdpSend + ?Sized + 'static> Drop for FlushRecoveredGuard<S> {
 impl<S: UdpSend + ?Sized + 'static> UdpSend for FecDecodeSend<S> {
     async fn send_to(&self, buf: Bytes, addr: SocksAddr) -> Result<usize, SError> {
         let input_len = buf.len();
-        let mut outputs = self.decoder.lock().unwrap().decode(buf, &addr);
+        let decoded = self.decoder.lock().unwrap().decode(buf, &addr);
+        self.counter
+            .record_decoded(decoded.source_received, decoded.source_recovered);
+        let mut outputs = decoded.packets;
         match outputs.len() {
             0 => Ok(input_len),
             1 => {

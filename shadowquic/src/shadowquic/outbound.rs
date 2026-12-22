@@ -74,6 +74,14 @@ impl ShadowQuicClient {
             fec,
         }
     }
+
+    pub fn fec_counter(&self) -> Option<&Arc<crate::fec::FecCounter>> {
+        self.fec.as_ref().map(crate::fec::FecConfig::counter)
+    }
+
+    pub fn fec_stats(&self) -> Option<crate::fec::FecStats> {
+        self.fec.as_ref().map(crate::fec::FecConfig::stats)
+    }
     pub async fn init_endpoint(&self) -> Result<EndClient, SError> {
         EndClient::new_with_socket_factory(&self.config, self.socket_factory.clone()).await
     }

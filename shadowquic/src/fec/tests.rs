@@ -7,7 +7,7 @@ use crate::{
     UdpRecv, UdpSend, UdpSendExt,
     fec::{
         FEC_HEADER_LEN, FecConfig, FecDecodeRecv, FecDecodeSend, FecEncodeRecv, FecEncodeSend,
-        MAX_BLOCK_ID, ReedSolomonCodebook,
+        FecStats, MAX_BLOCK_ID, ReedSolomonCodebook,
         codec::{MultiAddrFecDecoder, MultiAddrFecEncoder},
         effective_parity_count,
         reed_solomon::{gf_div, gf_inv, gf_mul},
@@ -74,7 +74,8 @@ fn header_layout_matches_source_and_parity_spec() {
 
     let out0 = encoder.encode(p0.clone(), &addr, now).unwrap();
     assert_eq!(out0.len(), 1);
-    let src0 = &out0[0];
+    assert!(!out0[0].is_parity);
+    let src0 = &out0[0].bytes;
     assert_eq!(src0.len(), FEC_HEADER_LEN + p0.len());
     assert_eq!(src0[0], 0); // RESERVED = 0
     assert_eq!(src0[1], 0); // SYMBOL_ID = 0
@@ -84,12 +85,15 @@ fn header_layout_matches_source_and_parity_spec() {
 
     let out1 = encoder.encode(p1.clone(), &addr, now).unwrap();
     assert_eq!(out1.len(), 1);
-    assert_eq!(out1[0][1], 1); // SYMBOL_ID = 1
+    assert!(!out1[0].is_parity);
+    assert_eq!(out1[0].bytes[1], 1); // SYMBOL_ID = 1
 
     // Flush partial block with K_EFF = 2 -> m_eff = max(1, ceil(2 * 2 / 4)) = 1
     let parities = encoder.flush_expired(now + Duration::from_millis(10));
     assert_eq!(parities.len(), 1);
-    let (par0, par_addr) = &parities[0];
+    let (par0_enc, par_addr) = &parities[0];
+    assert!(par0_enc.is_parity);
+    let par0 = &par0_enc.bytes;
     assert_eq!(par_addr, &addr);
     assert_eq!(par0.len(), FEC_HEADER_LEN + p1.len());
     assert_eq!(par0[0], 2); // K_EFF = 2
@@ -121,7 +125,13 @@ fn recovers_variable_length_and_empty_packets_across_loss_patterns() {
 
     let mut wire_packets = Vec::new();
     for pkt in &originals {
-        wire_packets.extend(encoder.encode(pkt.clone(), &addr, now).unwrap());
+        wire_packets.extend(
+            encoder
+                .encode(pkt.clone(), &addr, now)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.bytes),
+        );
     }
     // Full block of k=6 emits 6 source + 4 parity = 10 packets immediately.
     assert_eq!(wire_packets.len(), 10);
@@ -129,10 +139,17 @@ fn recovers_variable_length_and_empty_packets_across_loss_patterns() {
     // Drop 4 source packets (indices 0, 2, 4, 5: empty, longest 1200B, 513B, 1B) and deliver out of order!
     let delivery_order = [9, 3, 7, 1, 8, 6];
     let mut delivered = Vec::new();
+    let mut total_received = 0;
+    let mut total_recovered = 0;
     for idx in delivery_order {
-        delivered.extend(decoder.decode(wire_packets[idx].clone(), &addr));
+        let out = decoder.decode(wire_packets[idx].clone(), &addr);
+        total_received += out.source_received;
+        total_recovered += out.source_recovered;
+        delivered.extend(out.packets);
     }
 
+    assert_eq!(total_received, 2);
+    assert_eq!(total_recovered, 4);
     assert_eq!(delivered.len(), originals.len());
     // Systematic sources 3 and 1 arrived first, then missing 0, 2, 4, 5 recovered on 6th symbol.
     let mut sorted_delivered = delivered.clone();
@@ -141,9 +158,12 @@ fn recovers_variable_length_and_empty_packets_across_loss_patterns() {
     sorted_originals.sort();
     assert_eq!(sorted_delivered, sorted_originals);
 
-    // Late duplicate source/parity packets for the completed block must be ignored.
+    // Late duplicate source/parity packets for the completed block must be ignored and not counted.
     for idx in [0, 2, 7, 9] {
-        assert!(decoder.decode(wire_packets[idx].clone(), &addr).is_empty());
+        let dup = decoder.decode(wire_packets[idx].clone(), &addr);
+        assert!(dup.packets.is_empty());
+        assert_eq!(dup.source_received, 0);
+        assert_eq!(dup.source_recovered, 0);
     }
 }
 
@@ -169,7 +189,13 @@ fn recovers_rs_255_233_full_and_shortened_blocks() {
 
     let mut wire = Vec::new();
     for pkt in &originals {
-        wire.extend(encoder.encode(pkt.clone(), &addr, now).unwrap());
+        wire.extend(
+            encoder
+                .encode(pkt.clone(), &addr, now)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.bytes),
+        );
     }
     assert_eq!(wire.len(), 255);
 
@@ -179,7 +205,7 @@ fn recovers_rs_255_233_full_and_shortened_blocks() {
     let mut received = Vec::new();
     for (idx, pkt) in wire.into_iter().enumerate() {
         if !lost.contains(&idx) {
-            received.extend(decoder.decode(pkt, &addr));
+            received.extend(decoder.decode(pkt, &addr).packets);
         }
     }
     assert_eq!(received.len(), 233);
@@ -193,20 +219,26 @@ fn recovers_rs_255_233_full_and_shortened_blocks() {
         .collect();
     let mut short_wire = Vec::new();
     for pkt in &short_originals {
-        short_wire.extend(encoder.encode(pkt.clone(), &addr, now).unwrap());
+        short_wire.extend(
+            encoder
+                .encode(pkt.clone(), &addr, now)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.bytes),
+        );
     }
     assert_eq!(short_wire.len(), 15);
     let flushed = encoder.flush_expired(now + Duration::from_millis(10));
     assert_eq!(flushed.len(), 2);
     for (p, _) in flushed {
-        short_wire.push(p);
+        short_wire.push(p.bytes);
     }
 
     // Lose 2 source symbols (0 and 14) and recover from the 2 parity symbols.
     let mut short_received = Vec::new();
     for (idx, pkt) in short_wire.into_iter().enumerate() {
         if idx != 0 && idx != 14 {
-            short_received.extend(decoder.decode(pkt, &addr));
+            short_received.extend(decoder.decode(pkt, &addr).packets);
         }
     }
     assert_eq!(short_received.len(), 15);
@@ -241,8 +273,20 @@ fn block_id_wraps_at_2_pow_40_and_isolates_per_socks_addr() {
     let mut wire_a1 = Vec::new();
     let mut wire_b0 = Vec::new();
     for i in 0..3 {
-        wire_a1.extend(encoder.encode(a_block1[i].clone(), &addr_a, now).unwrap());
-        wire_b0.extend(encoder.encode(b_block0[i].clone(), &addr_b, now).unwrap());
+        wire_a1.extend(
+            encoder
+                .encode(a_block1[i].clone(), &addr_a, now)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.bytes),
+        );
+        wire_b0.extend(
+            encoder
+                .encode(b_block0[i].clone(), &addr_b, now)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.bytes),
+        );
     }
     assert_eq!(&wire_a1[0][2..7], &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
     assert_eq!(&wire_b0[0][2..7], &[0x00, 0x00, 0x00, 0x00, 0x00]);
@@ -255,26 +299,32 @@ fn block_id_wraps_at_2_pow_40_and_isolates_per_socks_addr() {
     ];
     let mut wire_a2 = Vec::new();
     for pkt in &a_block2 {
-        wire_a2.extend(encoder.encode(pkt.clone(), &addr_a, now).unwrap());
+        wire_a2.extend(
+            encoder
+                .encode(pkt.clone(), &addr_a, now)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.bytes),
+        );
     }
     assert_eq!(&wire_a2[0][2..7], &[0x00, 0x00, 0x00, 0x00, 0x00]);
 
     // Deliver block 0 (wrapped) BEFORE finishing block 2^40 - 1 on addr_a, with packet losses in all blocks!
     let mut out_a = Vec::new();
     let mut out_b = Vec::new();
-    out_a.extend(decoder.decode(wire_a1[0].clone(), &addr_a)); // a1-0
-    out_a.extend(decoder.decode(wire_a2[1].clone(), &addr_a)); // a2-1 (advances highest_block_id across wrap to 0!)
-    out_a.extend(decoder.decode(wire_a2[3].clone(), &addr_a)); // a2 parity 0
-    out_a.extend(decoder.decode(wire_a2[4].clone(), &addr_a)); // a2 parity 1 -> recovers a2-0, a2-2
+    out_a.extend(decoder.decode(wire_a1[0].clone(), &addr_a).packets); // a1-0
+    out_a.extend(decoder.decode(wire_a2[1].clone(), &addr_a).packets); // a2-1 (advances highest_block_id across wrap to 0!)
+    out_a.extend(decoder.decode(wire_a2[3].clone(), &addr_a).packets); // a2 parity 0
+    out_a.extend(decoder.decode(wire_a2[4].clone(), &addr_a).packets); // a2 parity 1 -> recovers a2-0, a2-2
 
     // Late arrival for older pre-wrap block MAX_BLOCK_ID!
-    out_a.extend(decoder.decode(wire_a1[3].clone(), &addr_a)); // a1 parity 0
-    out_a.extend(decoder.decode(wire_a1[4].clone(), &addr_a)); // a1 parity 1 -> recovers a1-1, a1-2
+    out_a.extend(decoder.decode(wire_a1[3].clone(), &addr_a).packets); // a1 parity 0
+    out_a.extend(decoder.decode(wire_a1[4].clone(), &addr_a).packets); // a1 parity 1 -> recovers a1-1, a1-2
 
     // addr_b decodes independently on its own block 0.
-    out_b.extend(decoder.decode(wire_b0[2].clone(), &addr_b));
-    out_b.extend(decoder.decode(wire_b0[3].clone(), &addr_b));
-    out_b.extend(decoder.decode(wire_b0[4].clone(), &addr_b));
+    out_b.extend(decoder.decode(wire_b0[2].clone(), &addr_b).packets);
+    out_b.extend(decoder.decode(wire_b0[3].clone(), &addr_b).packets);
+    out_b.extend(decoder.decode(wire_b0[4].clone(), &addr_b).packets);
 
     for expected in a_block1.iter().chain(a_block2.iter()) {
         assert!(out_a.contains(expected), "missing {expected:?}");
@@ -298,6 +348,7 @@ fn malformed_packets_are_ignored_without_poisoning_decoder() {
     assert!(
         decoder
             .decode(Bytes::from_static(b"short"), &addr)
+            .packets
             .is_empty()
     );
     // Out-of-range symbol_id (>= n = 6): [RESERVED, SYMBOL_ID, BLOCK_ID(5B), LEN(2B), PAYLOAD]
@@ -307,6 +358,7 @@ fn malformed_packets_are_ignored_without_poisoning_decoder() {
                 Bytes::from_static(&[0, 6, 0, 0, 0, 0, 0, 0, 1, b'a']),
                 &addr
             )
+            .packets
             .is_empty()
     );
     // Source symbol with non-zero RESERVED byte
@@ -316,6 +368,7 @@ fn malformed_packets_are_ignored_without_poisoning_decoder() {
                 Bytes::from_static(&[1, 0, 0, 0, 0, 0, 99, 0, 1, b'a']),
                 &addr
             )
+            .packets
             .is_empty()
     );
     // Source symbol with mismatched LEN
@@ -325,6 +378,7 @@ fn malformed_packets_are_ignored_without_poisoning_decoder() {
                 Bytes::from_static(&[0, 0, 0, 0, 0, 0, 99, 0, 5, b'a']),
                 &addr
             )
+            .packets
             .is_empty()
     );
     // Parity symbol with k_eff = 0 or k_eff > k
@@ -334,6 +388,7 @@ fn malformed_packets_are_ignored_without_poisoning_decoder() {
                 Bytes::from_static(&[0, 4, 0, 0, 0, 0, 99, 0, 1, b'a']),
                 &addr
             )
+            .packets
             .is_empty()
     );
     assert!(
@@ -342,6 +397,7 @@ fn malformed_packets_are_ignored_without_poisoning_decoder() {
                 Bytes::from_static(&[5, 4, 0, 0, 0, 0, 99, 0, 1, b'a']),
                 &addr
             )
+            .packets
             .is_empty()
     );
 
@@ -351,8 +407,10 @@ fn malformed_packets_are_ignored_without_poisoning_decoder() {
         .unwrap();
     let valid_par = encoder.flush_expired(now + Duration::from_millis(10));
     let _ = valid_src; // Drop source packet!
-    let recovered = decoder.decode(valid_par[0].0.clone(), &addr);
-    assert_eq!(recovered, vec![Bytes::from_static(b"valid")]);
+    let recovered = decoder.decode(valid_par[0].0.bytes.clone(), &addr);
+    assert_eq!(recovered.packets, vec![Bytes::from_static(b"valid")]);
+    assert_eq!(recovered.source_received, 0);
+    assert_eq!(recovered.source_recovered, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -399,6 +457,17 @@ async fn udp_send_and_recv_wrappers_flush_timeout_and_recover_lost_packets() {
     let got2 = decoder_recv.recv_from().await.unwrap();
     assert_eq!(got1, (Bytes::from_static(b"query-2-longer"), addr.clone()));
     assert_eq!(got2, (Bytes::from_static(b"query-1"), addr));
+
+    assert_eq!(
+        encoder_send.stats(),
+        FecStats {
+            source_sent: 2,
+            parity_sent: 1,
+            source_received: 1,
+            source_recovered: 1,
+        }
+    );
+    assert_eq!(decoder_recv.stats(), encoder_send.stats());
 }
 
 #[tokio::test(start_paused = true)]
@@ -453,10 +522,12 @@ async fn outbound_wrappers_fec_encode_recv_and_fec_decode_send_work_with_try_sen
     let tail_src = encode_recv.recv_from().await.unwrap();
     let _ = tail_src; // Lose tail_src!
 
-    let flush_fut = encode_recv.recv_from();
-    tokio::pin!(flush_fut);
-    tokio::time::advance(Duration::from_millis(11)).await;
-    let (tail_parity, tail_addr) = flush_fut.await.unwrap();
+    let (tail_parity, tail_addr) = {
+        let flush_fut = encode_recv.recv_from();
+        tokio::pin!(flush_fut);
+        tokio::time::advance(Duration::from_millis(11)).await;
+        flush_fut.await.unwrap()
+    };
     decode_send
         .try_send_to(tail_parity, tail_addr)
         .await
@@ -466,4 +537,15 @@ async fn outbound_wrappers_fec_encode_recv_and_fec_decode_send_work_with_try_sen
         app_out_rx.recv().await.unwrap(),
         (Bytes::from_static(b"tail-only"), addr)
     );
+
+    assert_eq!(
+        encode_recv.stats(),
+        FecStats {
+            source_sent: 5,      // 4 from full block + 1 tail source
+            parity_sent: 3,      // 2 from full block + 1 tail parity
+            source_received: 2,  // pkt-1 and pkt-3 received directly
+            source_recovered: 3, // pkt-0, pkt-2, and tail-only recovered
+        }
+    );
+    assert_eq!(decode_send.stats(), encode_recv.stats());
 }
