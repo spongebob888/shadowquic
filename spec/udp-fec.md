@@ -1,4 +1,4 @@
-# UDP FEC
+# UDP FEC(Deprecated)
 Add a UDP FEC support for UdpRecv/UdpSend trait. The encoding/decoding should be per SocksAddr.
 
 It wraps the original UDP packet with FEC. The FEC always use systematic coding. For now, only consider

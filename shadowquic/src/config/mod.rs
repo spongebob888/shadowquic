@@ -321,9 +321,6 @@ impl Config {
             if let InboundCfg::Tun(cfg) = inbound {
                 cfg.validate()?;
             }
-            if let InboundCfg::ShadowQuic(cfg) = inbound {
-                cfg.validate()?;
-            }
             if let Some(tag) = inbound.default_outbound()
                 && !self.outbound_tags().any(|outbound| outbound == tag)
             {
@@ -331,11 +328,6 @@ impl Config {
                     "inbound `{}` default-outbound does not match a configured outbound: {tag}",
                     inbound.tag()
                 )));
-            }
-        }
-        for outbound in &self.outbounds {
-            if let OutboundCfg::ShadowQuic(cfg) = outbound {
-                cfg.validate()?;
             }
         }
         #[cfg(feature = "dns-server")]
