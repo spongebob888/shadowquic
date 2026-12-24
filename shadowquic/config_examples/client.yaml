@@ -20,6 +20,19 @@ outbounds:
     #   enable: false
     #   interval: 50s
     #   interval-jitter: 30s  # Bare integers also use milliseconds.
+    # fec:
+    #   tx:
+    #     enable: false
+    #     initial: false # true if server fec.rx also sets initial: true with matching n/k
+    #     n: 255
+    #     k: 233
+    #     flush-timeout: 10ms
+    #   rx:
+    #     enable: false
+    #     initial: false # true if server fec.tx also sets initial: true with matching n/k
+    #     n: 255
+    #     k: 233
+    #     flush-timeout: 10ms
 # Build with --features plugin to enable request routing. Use either inline
 # source or a file path, not both.
 # router:

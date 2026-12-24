@@ -8,12 +8,13 @@ use tokio::task::JoinSet;
 
 use tokio::io::AsyncReadExt;
 use tracing::Instrument;
-use tracing::{error, info, trace};
+use tracing::{error, info, trace, warn};
 
-use crate::config::AuthUser;
+use crate::config::{AuthUser, FecCfg};
 use crate::error::SResult;
 use crate::msgs::squic::{
-    ConnStats, ExtOpcodeConn, ExtOpcodeUser, SQExtError, SQExtOpcode, UserStats,
+    ConnStats, ExtOpcodeConn, ExtOpcodeFec, ExtOpcodeUser, FECParameter, SQExtError, SQExtOpcode,
+    UserStats,
 };
 use crate::{
     ProxyRequest,
@@ -164,6 +165,126 @@ pub async fn get_peer_conn_stats<C: QuicConnection>(
     req.encode(&mut send).await?;
     let response = Result::<ConnStats, SQExtError>::decode(&mut recv).await?;
     Ok(response)
+}
+
+/// Send a raw `FEC(0x3) -> Advertize(0x0)` extension request without modifying local FEC state.
+pub async fn advertise_fec<C: QuicConnection>(
+    sq_conn: &SQConn<C>,
+    param: FECParameter,
+) -> SResult<Result<FECParameter, SQExtError>> {
+    let (mut send, mut recv, _id) = sq_conn.open_bi().await?;
+    let req = SQReq::SQExtension(SQExtOpcode::Fec(ExtOpcodeFec::Advertise(param)));
+    req.encode(&mut send).await?;
+    let response = Result::<FECParameter, SQExtError>::decode(&mut recv).await?;
+    Ok(response)
+}
+
+/// Arm local RX FEC (if requested), advertise TX/RX parameters to the server,
+/// and enable local TX FEC for any direction accepted by the server.
+pub async fn negotiate_fec<C: QuicConnection>(
+    sq_conn: &SQConn<C>,
+    param: FECParameter,
+) -> SResult<Result<FECParameter, SQExtError>> {
+    negotiate_fec_with_initial(sq_conn, param, false, false).await
+}
+
+async fn negotiate_fec_with_initial<C: QuicConnection>(
+    sq_conn: &SQConn<C>,
+    param: FECParameter,
+    tx_already_initial: bool,
+    rx_already_initial: bool,
+) -> SResult<Result<FECParameter, SQExtError>> {
+    param
+        .validate()
+        .map_err(|e| SError::InvalidConfig(e.to_owned()))?;
+    sq_conn.conn.wait_fec_ready().await?;
+    if param.rx_n > 0 && !rx_already_initial {
+        sq_conn
+            .conn
+            .arm_fec_receive(
+                param.rx_n,
+                param.rx_k,
+                Duration::from_millis(param.rx_flush_timeout as u64),
+            )
+            .map_err(|e| SError::InvalidConfig(format!("failed to arm FEC receive: {e:?}")))?;
+    }
+    let resp = advertise_fec(sq_conn, param).await?;
+    if let Ok(ack) = &resp {
+        ack.validate().map_err(|_| SError::ProtocolViolation)?;
+        if ack.rx_n > 0 && (ack.rx_n != param.rx_n || ack.rx_k != param.rx_k) {
+            return Err(SError::ProtocolViolation);
+        }
+        if tx_already_initial {
+            if ack.tx_n != param.tx_n || ack.tx_k != param.tx_k {
+                return Err(SError::ProtocolViolation);
+            }
+        } else {
+            if param.tx_n == 0 && ack.tx_n > 0 {
+                return Err(SError::ProtocolViolation);
+            }
+            if ack.tx_n > 0 {
+                sq_conn
+                    .conn
+                    .enable_fec_transmit(
+                        ack.tx_n,
+                        ack.tx_k,
+                        Duration::from_millis(ack.tx_flush_timeout as u64),
+                    )
+                    .map_err(|_| SError::ProtocolViolation)?;
+            }
+        }
+    }
+    Ok(resp)
+}
+
+pub(crate) async fn apply_client_fec_negotiation<C: QuicConnection>(
+    sq_conn: &SQConn<C>,
+    fec: &FecCfg,
+) -> SResult<()> {
+    let param = fec.to_client_fec_parameter();
+    let tx_already_initial = fec.tx.is_some_and(|d| d.is_initial());
+    let rx_already_initial = fec.rx.is_some_and(|d| d.is_initial());
+    match negotiate_fec_with_initial(sq_conn, param, tx_already_initial, rx_already_initial).await {
+        Ok(Ok(ack)) => {
+            if ack.has_any_enabled() {
+                info!(
+                    event = "fec:negotiated",
+                    tx_n = ack.tx_n,
+                    tx_k = ack.tx_k,
+                    tx_flush_ms = ack.tx_flush_timeout,
+                    rx_n = ack.rx_n,
+                    rx_k = ack.rx_k,
+                    rx_flush_ms = ack.rx_flush_timeout,
+                    "negotiated FEC parameters"
+                );
+            } else {
+                info!(
+                    event = "fec:negotiation_rejected",
+                    "server rejected FEC for this connection"
+                );
+            }
+            Ok(())
+        }
+        Ok(Err(ext_err)) => {
+            warn!(
+                event = "fec:negotiation_unavailable",
+                error = ?ext_err,
+                "server rejected FEC extension; continuing without negotiated FEC"
+            );
+            Ok(())
+        }
+        Err(SError::Io(err))
+            if err.kind() == std::io::ErrorKind::UnexpectedEof
+                && sq_conn.close_reason().is_none() =>
+        {
+            warn!(
+                event = "fec:negotiation_unavailable",
+                "peer does not support FEC subcommand; continuing without negotiated FEC"
+            );
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub async fn add_user<C: QuicConnection>(

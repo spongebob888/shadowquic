@@ -1,12 +1,13 @@
 use std::{
     net::{SocketAddr, UdpSocket},
     sync::Arc,
+    time::Duration,
 };
 
 use crate::{
     Stoppable,
     error::{SError, SResult},
-    msgs::squic::ConnStats,
+    msgs::squic::{ConnStats, SQExtError},
     utils::socket_opt::SocketFactory,
 };
 use async_trait::async_trait;
@@ -97,6 +98,23 @@ pub trait QuicConnection: Send + Sync + Clone + 'static {
     fn peer_id(&self) -> u64;
     fn get_conn_stats(&self) -> Option<ConnStats> {
         None
+    }
+    fn supports_fec(&self) -> bool {
+        false
+    }
+    async fn wait_fec_ready(&self) -> Result<(), QuicErrorRepr> {
+        Ok(())
+    }
+    fn arm_fec_receive(&self, _n: u8, _k: u8, _flush_timeout: Duration) -> Result<(), SQExtError> {
+        Err(SQExtError::NotAvailable)
+    }
+    fn enable_fec_transmit(
+        &self,
+        _n: u8,
+        _k: u8,
+        _flush_timeout: Duration,
+    ) -> Result<(), SQExtError> {
+        Err(SQExtError::NotAvailable)
     }
 }
 

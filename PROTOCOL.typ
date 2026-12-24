@@ -577,22 +577,22 @@ Here is the serialized bytes stream of response
 All integers and `f64` values are encoded in network byte order.
 
 = Quic Layer FEC
-ShadowQUIC extends QUIC stack with FEC support. It uses Reed-Solomon over GF(256) coding to overcome packet loss, improve latency and throughput in bad network. 
+ShadowQUIC extends QUIC stack with FEC support. It uses Reed-Solomon over GF(256) coding to overcome packet loss, improve latency and throughput in bad network.
 This is especially useful for proxy udp traffic since they can not be boosted by QUIC congestion controller
  like BBR or Brutal CC commonly used in TCP proxy.
 
 The draft has referred #link("https://datatracker.ietf.org/doc/draft-zheng-quic-fec-extension/04/")[FEC Extension for QUIC]. But we don't provide any compatibility with it.
 
 We build our own FEC extension for some reasons:
-- zheng's extension negotiate FEC in transport parameters. We don't want to expose out intention of to observers. 
+- zheng's extension negotiate FEC in transport parameters. We don't want to expose out intention of to observers.
   The FEC negotiation is performed by shadowquic extension opcode in application level.
 - We only support Reed-Solomon code.
 - We simplified the FEC frame to decrease MTU overhead to 8 bytes.
 
 We extend three QUIC frams:
-- `SRC_SYMBOL_ID` frame: carrying the symbol id and block it. It is appended in the tail of a QUIC packet. 
-  It doesn't carry any payload. The payload is encoded in normal QUIC frame. Type id is 0x3f01(quic varint). 
-  To make a source symbol recoverable, the frame(Stream Frame or Datagram Frame) protected by FEC MUST has an explicit length. 
+- `SRC_SYMBOL_ID` frame: carrying the symbol id and block it. It is appended in the tail of a QUIC packet.
+  It doesn't carry any payload. The payload is encoded in normal QUIC frame. Type id is 0x3f01(quic varint).
+  To make a source symbol recoverable, the frame(Stream Frame or Datagram Frame) protected by FEC MUST has an explicit length.
   Namely, `LEN` bit MUST be 1 in frame header.
 - `REPAIR_SYMBOL` frame: carrying the parity symbol and its head(including payload). It uses type id 0x3d
 - `REPAIR_ACK` frame: Used for acking the whole block that is recovered. It uses type id 0x3f02.
@@ -602,7 +602,7 @@ Only Stream Frame and Datagram Frame can be recovered, other frames are discarde
 
 The whole FEC logic is in plain text before encryption. Only 1RTT packet can be FEC protected.
 
-== Super Parameters 
+== Super Parameters
 Supper parameters are predetermined and shared by both peer including:
 - `N`,`K`, `RS(N,K)` parameter. Since shortening and puncture may all be adopted, the `K_EFF` and `R_EFF` may change during one connection to adjust coding rate.
 - Flush timeout.
@@ -622,7 +622,7 @@ If, we can't collect enough number of packets for encoding, send only K_EFF sour
 Also, only sending R_EFF number of REPAIR_SYMBOL frame.
 
     $ #raw("R_EFF")  = max(1, ceil(#raw("K_EFF") dot (N-K)/K )) $
-    
+
 A peer can also adjust its `R_EFF` to suite its redundancy to the true packet loss rate.
 
 == `REPAIR_SYMBOL`
@@ -637,13 +637,13 @@ REPAIR_SYMBOL Frame {
 ```
 The `K_EFF` is the effective number of symbols. The remaining symbols from `K_EFF`, `K_EFF+1`,...,`N-1` is conceptionally zero.
 `REPAIR_SYMBOL` payload has no length field. It extends to the end of packet.
- 
+
 NEVER retransmit a `REPAIR_SYMBOL`
 
 `REPAIR_SYMBOL` may exceed MTU size due to Packet Number Length change or MTU change within a block. In such a case it should be discarded.
 
 == `REPAIR_ACK`
-`REPAIR_ACK` frame is used for ACK a recovered block. For RS decoding, recovering logic always recovers the whole block. 
+`REPAIR_ACK` frame is used for ACK a recovered block. For RS decoding, recovering logic always recovers the whole block.
 The `REPAIR_ACK` notify the sender this.
 ```
 REPAIR_ACK Frame {
@@ -654,9 +654,9 @@ REPAIR_ACK Frame {
 
 
 == Application Level Negotiation <fec_subcommand>
- We use `FEC(0x3)` subcommand to negotiate FEC parameters. Each peer can has its own inital FEC parameter and the 
+ We use `FEC(0x3)` subcommand to negotiate FEC parameters. Each peer can has its own inital FEC parameter and the
  client could advertise its own tx/rx `FEC` configurations.
- 
+
  #protocol-table(
   (1fr, 1fr, 1fr,1fr),
   [*`CMD(0xff)`*],
@@ -666,39 +666,44 @@ REPAIR_ACK Frame {
   [1],
   [8],
   [1],
-  [8],
+  [18],
 )
 ```rust
 pub struct FECParameter {
-    /// The length of the this data, 4
+    /// The length of the this data, 14
     pub len: u32,
     pub tx_n: u8,
     pub tx_k: u8,
     pub tx_adaptive: u8,
+    /// In unit of milliseconds
+    pub tx_flush_timeout: u32,
     pub rx_n: u8,
     pub rx_k: u8,
-    pub rx_adaptive: u8
+    pub rx_adaptive: u8,
+    /// In unit of milliseconds
+    pub rx_flush_timeout: u32,
 }
 ```
 $n = 0$ indicating FEC is disabled. $1 <= k <= n-1$, `adaptive` is a bool value, nonzero indicating adaptive redundancy
-is used. 
+is used, `flush_timeout` is the maximum wait time in milliseconds before sealing an incomplete source block.
 
-The server reponds with `Result<FECParameter, SQExtError>`. Similarly, $n=0$ in the response means FEC is rejected and 
+The server reponds with `Result<FECParameter, SQExtError>`. Both the request and response represent `tx` and `rx` from the client's perspective (`tx` is client-to-server, `rx` is server-to-client). Similarly, $n=0$ in the response means FEC is rejected and
 disabled by the server.
 
-Note that tx/rx are independent, it is OK to enable one side of FEC.
- 
+Note that tx/rx are independent: enabling/disabling FEC and using predetermined initial FEC vs. application-level negotiation are configured independently for each direction.
+
 Negotiation Steps:
 1. Each peer could send FEC protected packet after handshake in 1RTT data. In this case, FEC parameters must be
  predetermined by both peer.
-2. Client could advertise FEC parameters for TX/RX. The server will respond it with its acknowledged FEC parameters in 
+2. Client could advertise FEC parameters for TX/RX. The server will respond it with its acknowledged FEC parameters in
  2 ways:
  a. Accept, respond the parameters the server used
  b. Reject, the FEC is disabled by the server
 
 During the life of one connection, it is NOT allowed to change `FECParameter`. And once FEC is enabled, it is not allowed
 to turn it off.
- 
+
+If the peer receives FEC protected packet before enabled, it should be contained.
 
 == Adaptive Redundancy(TO BE DONE)
-Sender can use shortening and puncture to change redundancy adaptively. 
+Sender can use shortening and puncture to change redundancy adaptively.

@@ -1363,7 +1363,7 @@ dependencies = [
  "derive_more",
  "futures",
  "qconnection",
- "rustls",
+ "rustls 0.23.46",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -2329,7 +2329,7 @@ dependencies = [
  "noq-udp",
  "pin-project-lite",
  "rustc-hash",
- "rustls",
+ "rustls 0.23.46",
  "socket2 0.6.5",
  "thiserror 2.0.20",
  "tokio",
@@ -2356,7 +2356,7 @@ dependencies = [
  "rand_pcg",
  "ring",
  "rustc-hash",
- "rustls",
+ "rustls 0.23.46",
  "rustls-pki-types",
  "slab",
  "sorted-index-buffer",
@@ -2694,7 +2694,7 @@ dependencies = [
  "nom 8.0.0",
  "qmacro",
  "rand 0.9.5",
- "rustls",
+ "rustls 0.23.46",
  "serde",
  "thiserror 2.0.20",
  "tokio",
@@ -2733,7 +2733,7 @@ dependencies = [
  "qrecovery",
  "qunreliable",
  "ring",
- "rustls",
+ "rustls 0.23.46",
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
@@ -2775,7 +2775,7 @@ dependencies = [
  "qbase",
  "qevent",
  "qudp",
- "rustls",
+ "rustls 0.23.46",
  "serde",
  "thiserror 2.0.20",
  "tokio",
@@ -2808,7 +2808,7 @@ dependencies = [
  "qbase",
  "qevent",
  "rand 0.9.5",
- "rustls",
+ "rustls 0.23.46",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -2858,19 +2858,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "quinn-jls"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a65162de32887d0e7152cb17aaba5caec84f3fd48a9575a84ffdaed122e6790"
+name = "quinn"
+version = "0.12.0"
+source = "git+https://github.com/spongebob888/quinn-jls?branch=jls-dev#c503761454f89e0a32d31de2acbec9a6ac9fe6c1"
 dependencies = [
  "bytes",
  "cfg_aliases",
  "pin-project-lite",
- "quinn-proto-jls",
- "quinn-udp-jls",
+ "quinn-proto",
+ "quinn-udp",
  "rustc-hash",
- "rustls-jls",
- "socket2 0.6.5",
+ "rustls 0.23.36",
+ "socket2 0.5.10",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -2878,10 +2877,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "quinn-proto-jls"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17f7de872e60b6f7f9a2805d7ee93792dfa70e76de95257e2200a0f6ebb0858c"
+name = "quinn-proto"
+version = "0.12.0"
+source = "git+https://github.com/spongebob888/quinn-jls?branch=jls-dev#c503761454f89e0a32d31de2acbec9a6ac9fe6c1"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -2891,7 +2889,7 @@ dependencies = [
  "rand_pcg",
  "ring",
  "rustc-hash",
- "rustls-jls",
+ "rustls 0.23.36",
  "rustls-pki-types",
  "slab",
  "thiserror 2.0.20",
@@ -2901,16 +2899,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "quinn-udp-jls"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d5749a7be268ab1c4fb36b2d6011bffb2c692a7d668c0116663289aa2e91b6d"
+name = "quinn-udp"
+version = "0.6.3"
+source = "git+https://github.com/spongebob888/quinn-jls?branch=jls-dev#c503761454f89e0a32d31de2acbec9a6ac9fe6c1"
 dependencies = [
  "cfg_aliases",
  "libc",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3170,6 +3167,21 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustls"
+version = "0.23.36"
+source = "git+https://github.com/spongebob888/rustls-jls?tag=jls-1.3.7#49d1dd02cc76304d1cc2a1513e0385bffd200bd9"
+dependencies = [
+ "aes-gcm",
+ "aws-lc-rs",
+ "once_cell",
+ "ring",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -3478,8 +3490,8 @@ dependencies = [
  "qbase",
  "qevent",
  "quick_cache",
- "quinn-jls",
- "quinn-proto-jls",
+ "quinn",
+ "quinn-proto",
  "qunreliable",
  "rand 0.10.2",
  "rcgen",
@@ -3487,7 +3499,7 @@ dependencies = [
  "regex",
  "regex-automata",
  "ring",
- "rustls",
+ "rustls 0.23.46",
  "rustls-jls",
  "rustls-native-certs",
  "sendfd",

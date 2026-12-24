@@ -15,6 +15,19 @@ inbounds:
     congestion-control: bbr
     zero-rtt: true
     gso: true # Enable Quinn Generic Segmentation Offload (GSO)
+    # fec:
+    #   tx:
+    #     enable: false # true to allow server->client FEC (omit n/k to accept client's rx parameters)
+    #     initial: false # true to enable predetermined server->client FEC immediately in 1-RTT
+    #     n: 255
+    #     k: 233
+    #     flush-timeout: 10ms
+    #   rx:
+    #     enable: false # true to allow client->server FEC (omit n/k to accept client's tx parameters)
+    #     initial: false # true to arm predetermined client->server FEC immediately in 1-RTT
+    #     n: 255
+    #     k: 233
+    #     flush-timeout: 10ms
 outbounds:
   - tag: direct-outbound
     type: direct

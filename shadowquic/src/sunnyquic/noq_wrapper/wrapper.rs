@@ -477,7 +477,7 @@ pub fn gen_client_cfg(cfg: &SunnyQuicClientCfg) -> noq::ClientConfig {
         tp_cfg.send_window(window);
     }
     tp_cfg.datagram_receive_buffer_size(Some(MAX_DATAGRAM_WINDOW as usize));
-    let interval: u64 = cfg.keep_alive_interval.clone().into();
+    let interval: u64 = cfg.keep_alive_interval.into();
     tp_cfg.keep_alive_interval(if interval > 0 {
         Some(Duration::from_millis(interval))
     } else {

@@ -40,11 +40,12 @@ use quinn::rustls::crypto::ring as crypto_provider;
 
 use crate::{
     config::{
-        CipherSuitePreference, CongestionControl, ShadowQuicClientCfg, ShadowQuicServerCfg,
-        maybe_warn_cipher_suite_on_weak_arch, normalize_cipher_suite_preference,
+        CipherSuitePreference, CongestionControl, FecDirectionCfg, ShadowQuicClientCfg,
+        ShadowQuicServerCfg, maybe_warn_cipher_suite_on_weak_arch,
+        normalize_cipher_suite_preference,
     },
     error::SResult,
-    msgs::squic::ConnStats,
+    msgs::squic::{ConnStats, SQExtError},
     quic::{
         AuthedConn, MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection,
         QuicErrorRepr::{self, QuicEndpointClosed},
@@ -157,6 +158,26 @@ impl QuicConnection for Connection {
             rtt: self.rtt().as_secs_f64() * 1000.0,
             current_mtu: stats.path.current_mtu,
         })
+    }
+    fn supports_fec(&self) -> bool {
+        true
+    }
+    async fn wait_fec_ready(&self) -> Result<(), QuicErrorRepr> {
+        self.authenticated().await?;
+        if self.is_jls() == Some(false) {
+            return Err(QuicErrorRepr::JlsAuthFailed);
+        }
+        Ok(())
+    }
+    fn arm_fec_receive(&self, n: u8, k: u8, flush_timeout: Duration) -> Result<(), SQExtError> {
+        let cfg = quinn::FecConfig::new(n, k, flush_timeout)
+            .map_err(|e| SQExtError::Other(e.to_string()))?;
+        Connection::arm_fec_receive(self, cfg).map_err(|e| SQExtError::Other(e.to_string()))
+    }
+    fn enable_fec_transmit(&self, n: u8, k: u8, flush_timeout: Duration) -> Result<(), SQExtError> {
+        let cfg = quinn::FecConfig::new(n, k, flush_timeout)
+            .map_err(|e| SQExtError::Other(e.to_string()))?;
+        Connection::enable_fec_transmit(self, cfg).map_err(|e| SQExtError::Other(e.to_string()))
     }
 }
 
@@ -283,6 +304,17 @@ fn to_quinn_cipher_suite(suite: &CipherSuitePreference) -> quinn::rustls::Suppor
     }
 }
 
+fn to_quinn_initial_fec_config(dir: Option<FecDirectionCfg>) -> Option<quinn::FecConfig> {
+    let dir = dir.filter(|d| d.is_initial())?;
+    let (n, k) = dir.resolved_dimensions()?;
+    quinn::FecConfig::new(
+        n,
+        k,
+        Duration::from_millis(*dir.effective_flush_timeout()),
+    )
+    .ok()
+}
+
 /// Clamp a configured byte count into the range a QUIC varint can carry.
 fn var_int(value: u64) -> quinn::VarInt {
     quinn::VarInt::from_u64(value).unwrap_or(quinn::VarInt::MAX)
@@ -352,7 +384,7 @@ pub fn gen_client_cfg(cfg: &ShadowQuicClientCfg) -> quinn::ClientConfig {
         tp_cfg.send_window(window);
     }
     tp_cfg.datagram_receive_buffer_size(Some(MAX_DATAGRAM_WINDOW as usize));
-    let interval: u64 = cfg.keep_alive_interval.clone().into();
+    let interval: u64 = cfg.keep_alive_interval.into();
     tp_cfg.keep_alive_interval(if interval > 0 {
         Some(Duration::from_millis(interval))
     } else {
@@ -398,6 +430,11 @@ pub fn gen_client_cfg(cfg: &ShadowQuicClientCfg) -> quinn::ClientConfig {
     ));
 
     config.transport_config(Arc::new(tp_cfg));
+    if let Some(fec) = &cfg.fec {
+        config
+            .initial_fec_transmit(to_quinn_initial_fec_config(fec.tx))
+            .initial_fec_receive(to_quinn_initial_fec_config(fec.rx));
+    }
     config
 }
 
@@ -638,6 +675,11 @@ fn gen_server_config(
     tp_cfg.datagram_receive_buffer_size(Some(MAX_DATAGRAM_WINDOW as usize));
 
     config.transport_config(Arc::new(tp_cfg));
+    if let Some(fec) = &cfg.fec {
+        config
+            .initial_fec_transmit(to_quinn_initial_fec_config(fec.tx))
+            .initial_fec_receive(to_quinn_initial_fec_config(fec.rx));
+    }
     config
 }
 

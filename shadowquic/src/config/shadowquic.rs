@@ -19,6 +19,342 @@ pub fn default_rate_limit() -> u64 {
     u64::MAX
 }
 
+pub fn default_fec_enable() -> bool {
+    true
+}
+
+pub fn default_fec_n() -> u8 {
+    255
+}
+
+pub fn default_fec_k() -> u8 {
+    233
+}
+
+pub fn default_fec_flush_timeout() -> DurationMs {
+    10.into()
+}
+
+/// QUIC-layer Reed-Solomon FEC configuration for ShadowQUIC.
+///
+/// `tx` configures this endpoint's outgoing FEC direction and `rx` configures
+/// this endpoint's incoming FEC direction. Enabling/disabling and `initial`
+/// (predetermined 1-RTT activation vs. application-level negotiation) are
+/// independent for `tx` and `rx`.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct FecCfg {
+    /// Outgoing FEC parameters for this endpoint.
+    #[serde(default)]
+    pub tx: Option<FecDirectionCfg>,
+    /// Incoming FEC parameters for this endpoint.
+    #[serde(default)]
+    pub rx: Option<FecDirectionCfg>,
+}
+
+impl FecCfg {
+    pub fn validate(&self) -> Result<(), crate::error::SError> {
+        if let Some(tx) = &self.tx {
+            tx.validate()?;
+        }
+        if let Some(rx) = &self.rx {
+            rx.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when at least one direction is enabled and uses application-level
+    /// negotiation (`initial == false`).
+    pub fn needs_client_negotiation(&self) -> bool {
+        self.tx.is_some_and(|d| d.needs_negotiation())
+            || self.rx.is_some_and(|d| d.needs_negotiation())
+    }
+
+    /// Build a client-perspective [`crate::msgs::squic::FECParameter`] from a client [`FecCfg`].
+    pub fn to_client_fec_parameter(&self) -> crate::msgs::squic::FECParameter {
+        let (tx_n, tx_k, tx_flush_timeout) = self
+            .tx
+            .and_then(|d| {
+                let (n, k) = d.resolved_dimensions()?;
+                Some((n, k, d.effective_flush_timeout_ms_u32()))
+            })
+            .unwrap_or((0, 0, 0));
+        let (rx_n, rx_k, rx_flush_timeout) = self
+            .rx
+            .and_then(|d| {
+                let (n, k) = d.resolved_dimensions()?;
+                Some((n, k, d.effective_flush_timeout_ms_u32()))
+            })
+            .unwrap_or((0, 0, 0));
+        crate::msgs::squic::FECParameter {
+            tx_n,
+            tx_k,
+            tx_adaptive: 0,
+            tx_flush_timeout,
+            rx_n,
+            rx_k,
+            rx_adaptive: 0,
+            rx_flush_timeout,
+        }
+    }
+}
+
+/// Directional Reed-Solomon RS(n, k) FEC parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FecDirectionCfg {
+    /// Enable FEC in this direction. Defaults to `true` when this direction block is present
+    /// (unless `n` is explicitly set to `0`).
+    pub enable: bool,
+    /// Enable predetermined FEC immediately at 1-RTT start without negotiation in this direction.
+    /// Requires explicit `n` and `k` matching the peer's opposite direction. Defaults to `false`.
+    pub initial: bool,
+    /// Total codeword length `N` (`0` disables FEC in this direction; otherwise `2..=255`).
+    /// When omitted (`None`), a server accepts the client's advertised `n` during negotiation,
+    /// and a client defaults to `255`.
+    pub n: Option<u8>,
+    /// Source block length `K` (`1 <= k < n` when `n > 0`).
+    /// When omitted (`None`), a server accepts the client's advertised `k` during negotiation,
+    /// and a client defaults to `233`.
+    pub k: Option<u8>,
+    /// Maximum wait time before sealing an incomplete block.
+    /// When omitted (`None`), a server accepts the client's advertised `flush-timeout` during
+    /// negotiation, and otherwise defaults to `10ms`.
+    pub flush_timeout: Option<DurationMs>,
+}
+
+impl Default for FecDirectionCfg {
+    fn default() -> Self {
+        Self {
+            enable: default_fec_enable(),
+            initial: false,
+            n: Some(default_fec_n()),
+            k: Some(default_fec_k()),
+            flush_timeout: Some(default_fec_flush_timeout()),
+        }
+    }
+}
+
+impl FecDirectionCfg {
+    pub fn is_enabled(&self) -> bool {
+        self.enable && self.n != Some(0)
+    }
+
+    pub fn is_initial(&self) -> bool {
+        self.is_enabled() && self.initial
+    }
+
+    pub fn needs_negotiation(&self) -> bool {
+        self.is_enabled() && !self.initial
+    }
+
+    /// Returns explicit `(n, k)` if pinned on this direction (with `n > 0`).
+    pub fn fixed_dimensions(&self) -> Option<(u8, u8)> {
+        if !self.is_enabled() {
+            return None;
+        }
+        match (self.n, self.k) {
+            (Some(n), Some(k)) if n > 0 => Some((n, k)),
+            _ => None,
+        }
+    }
+
+    /// Returns `(n, k)` when enabled, falling back to `RS(255, 233)` if unspecified.
+    pub fn resolved_dimensions(&self) -> Option<(u8, u8)> {
+        if !self.is_enabled() {
+            return None;
+        }
+        Some((
+            self.n.unwrap_or_else(default_fec_n),
+            self.k.unwrap_or_else(default_fec_k),
+        ))
+    }
+
+    pub fn effective_flush_timeout(&self) -> DurationMs {
+        self.flush_timeout
+            .unwrap_or_else(default_fec_flush_timeout)
+    }
+
+    pub fn effective_flush_timeout_ms_u32(&self) -> u32 {
+        (*self.effective_flush_timeout()).min(u32::MAX as u64) as u32
+    }
+
+    pub fn validate(&self) -> Result<(), crate::error::SError> {
+        match (self.n, self.k) {
+            (None, None) => {
+                if self.enable && self.initial {
+                    return Err(crate::error::SError::InvalidConfig(
+                        "initial FEC requires explicit n and k parameters".into(),
+                    ));
+                }
+            }
+            (Some(0), None) | (Some(0), Some(0)) => {
+                if self.enable && self.initial {
+                    return Err(crate::error::SError::InvalidConfig(
+                        "initial FEC requires 1 <= k < n <= 255, got n=0".into(),
+                    ));
+                }
+            }
+            (Some(0), Some(k)) => {
+                return Err(crate::error::SError::InvalidConfig(format!(
+                    "invalid FEC parameters: disabled direction (n=0) requires k=0, got k={k}"
+                )));
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(crate::error::SError::InvalidConfig(
+                    "FEC direction requires both n and k when either is specified".into(),
+                ));
+            }
+            (Some(n), Some(k)) => {
+                if k == 0 || k >= n {
+                    return Err(crate::error::SError::InvalidConfig(format!(
+                        "invalid FEC parameters: require 1 <= k < n <= 255, got n={n}, k={k}"
+                    )));
+                }
+            }
+        }
+        if let Some(flush_timeout) = self.flush_timeout
+            && *flush_timeout > u32::MAX as u64
+        {
+            return Err(crate::error::SError::InvalidConfig(format!(
+                "invalid FEC flush-timeout: {}ms exceeds maximum {}ms",
+                *flush_timeout,
+                u32::MAX
+            )));
+        }
+        Ok(())
+    }
+}
+
+// Custom map visitor for `FecDirectionCfg`: in YAML 1.1 parsers (including `serde-saphyr`),
+// bare key `n:` is coerced to `bool(false)` whenever an outer `#[serde(tag = "type")]` enum
+// (such as `InboundCfg` or `OutboundCfg`) buffers map keys through `deserialize_any`.
+// Accepting both `"n"` and `false` for field `n` makes unquoted `n: 255` work everywhere.
+enum FecDirectionField {
+    Enable,
+    Initial,
+    N,
+    K,
+    FlushTimeout,
+}
+
+const FEC_DIRECTION_FIELDS: &[&str] = &["enable", "initial", "n", "k", "flush-timeout"];
+
+impl<'de> Deserialize<'de> for FecDirectionField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FieldVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = FecDirectionField;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("`enable`, `initial`, `n`, `k`, or `flush-timeout`")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                if !v {
+                    Ok(FecDirectionField::N)
+                } else {
+                    Err(E::unknown_field("true", FEC_DIRECTION_FIELDS))
+                }
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "enable" => Ok(FecDirectionField::Enable),
+                    "initial" => Ok(FecDirectionField::Initial),
+                    "n" => Ok(FecDirectionField::N),
+                    "k" => Ok(FecDirectionField::K),
+                    "flush-timeout" => Ok(FecDirectionField::FlushTimeout),
+                    other => Err(E::unknown_field(other, FEC_DIRECTION_FIELDS)),
+                }
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                match std::str::from_utf8(v) {
+                    Ok(s) => self.visit_str(s),
+                    Err(_) => Err(E::invalid_value(serde::de::Unexpected::Bytes(v), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(FieldVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for FecDirectionCfg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FecDirectionVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FecDirectionVisitor {
+            type Value = FecDirectionCfg;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a directional FEC configuration mapping")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                use serde::de::Error as _;
+
+                let mut enable: Option<bool> = None;
+                let mut initial: Option<bool> = None;
+                let mut n: Option<u8> = None;
+                let mut k: Option<u8> = None;
+                let mut flush_timeout: Option<DurationMs> = None;
+
+                while let Some(field) = map.next_key::<FecDirectionField>()? {
+                    match field {
+                        FecDirectionField::Enable => {
+                            if enable.is_some() {
+                                return Err(A::Error::duplicate_field("enable"));
+                            }
+                            enable = Some(map.next_value()?);
+                        }
+                        FecDirectionField::Initial => {
+                            if initial.is_some() {
+                                return Err(A::Error::duplicate_field("initial"));
+                            }
+                            initial = Some(map.next_value()?);
+                        }
+                        FecDirectionField::N => {
+                            if n.is_some() {
+                                return Err(A::Error::duplicate_field("n"));
+                            }
+                            n = Some(map.next_value()?);
+                        }
+                        FecDirectionField::K => {
+                            if k.is_some() {
+                                return Err(A::Error::duplicate_field("k"));
+                            }
+                            k = Some(map.next_value()?);
+                        }
+                        FecDirectionField::FlushTimeout => {
+                            if flush_timeout.is_some() {
+                                return Err(A::Error::duplicate_field("flush-timeout"));
+                            }
+                            flush_timeout = Some(map.next_value()?);
+                        }
+                    }
+                }
+
+                let cfg = FecDirectionCfg {
+                    enable: enable.unwrap_or_else(default_fec_enable),
+                    initial: initial.unwrap_or(false),
+                    n,
+                    k,
+                    flush_timeout,
+                };
+                cfg.validate().map_err(A::Error::custom)?;
+                Ok(cfg)
+            }
+        }
+
+        deserializer.deserialize_map(FecDirectionVisitor)
+    }
+}
+
 /// Configuration of shadowquic inbound
 ///
 /// Example:
@@ -148,6 +484,10 @@ pub struct ShadowQuicServerCfg {
     /// acknowledgement. Default 40000000.
     #[serde(default = "crate::config::default_inbound_send_window")]
     pub send_window: Option<u64>,
+
+    /// Optional QUIC-layer Reed-Solomon FEC configuration.
+    #[serde(default)]
+    pub fec: Option<FecCfg>,
 }
 
 /// Jls upstream configuration
@@ -194,7 +534,17 @@ impl Default for ShadowQuicServerCfg {
             stream_receive_window: crate::config::default_stream_receive_window(),
             receive_window: None,
             send_window: crate::config::default_inbound_send_window(),
+            fec: None,
         }
+    }
+}
+
+impl ShadowQuicServerCfg {
+    pub fn validate(&self) -> Result<(), crate::error::SError> {
+        if let Some(fec) = &self.fec {
+            fec.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -231,7 +581,17 @@ impl Default for ShadowQuicClientCfg {
             socket_opt: Default::default(),
             protect_path: Default::default(),
             port_hopping: Default::default(),
+            fec: None,
         }
+    }
+}
+
+impl ShadowQuicClientCfg {
+    pub fn validate(&self) -> Result<(), crate::error::SError> {
+        if let Some(fec) = &self.fec {
+            fec.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -416,6 +776,10 @@ pub struct ShadowQuicClientCfg {
     /// ```
     #[serde(default)]
     pub port_hopping: PortHoppingCfg,
+
+    /// Optional QUIC-layer Reed-Solomon FEC configuration.
+    #[serde(default)]
+    pub fec: Option<FecCfg>,
 }
 
 /// Port Hopping interval is random sampled from interval [interval,interval + interval_jitter]
@@ -492,6 +856,147 @@ mod tests {
             assert!(
                 serde_saphyr::from_str::<ShadowQuicServerCfg>(&format!("{SERVER}{field}")).is_err(),
                 "server accepted {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn fec_parses_independent_tx_and_rx_enable_and_initial() {
+        let fec_yaml = "\
+fec:
+  tx:
+    enable: true
+    initial: true
+    n: 255
+    k: 233
+    flush-timeout: 12ms
+  rx:
+    enable: false
+    initial: false
+    n: 128
+    k: 112
+    flush-timeout: 20ms
+";
+        let client: ShadowQuicClientCfg =
+            serde_saphyr::from_str(&format!("{CLIENT}{fec_yaml}")).unwrap();
+        let server: ShadowQuicServerCfg =
+            serde_saphyr::from_str(&format!("{SERVER}{fec_yaml}")).unwrap();
+
+        for fec in [client.fec.unwrap(), server.fec.unwrap()] {
+            assert_eq!(
+                fec.tx,
+                Some(FecDirectionCfg {
+                    enable: true,
+                    initial: true,
+                    n: Some(255),
+                    k: Some(233),
+                    flush_timeout: Some(12.into()),
+                })
+            );
+            assert!(fec.tx.unwrap().is_initial());
+            assert_eq!(
+                fec.rx,
+                Some(FecDirectionCfg {
+                    enable: false,
+                    initial: false,
+                    n: Some(128),
+                    k: Some(112),
+                    flush_timeout: Some(20.into()),
+                })
+            );
+            assert!(!fec.rx.unwrap().is_enabled());
+        }
+
+        // Verify top-level `Config` parsing where `InboundCfg` / `OutboundCfg`
+        // use `#[serde(tag = "type")]` buffering (which turns bare `n:` into `bool(false)`).
+        let full_yaml = "\
+inbounds:
+  - type: shadowquic
+    tag: sq-in
+    bind-addr: 127.0.0.1:443
+    users: []
+    jls-upstream:
+      addr: localhost:443
+    fec:
+      tx:
+        enable: true
+      rx:
+        enable: false
+outbounds:
+  - type: shadowquic
+    tag: sq-out
+    addr: localhost:443
+    username: u
+    password: p
+    server-name: localhost
+    fec:
+      tx:
+        enable: true
+        initial: false
+        n: 20
+        k: 16
+        flush-timeout: 15ms
+      rx:
+        enable: true
+        initial: true
+        n: 10
+        k: 8
+";
+        let full: crate::config::Config = serde_saphyr::from_str(full_yaml).unwrap();
+        full.validate().unwrap();
+        match &full.inbounds[0] {
+            crate::config::InboundCfg::ShadowQuic(s) => {
+                let fec = s.fec.as_ref().unwrap();
+                assert!(fec.tx.unwrap().is_enabled());
+                assert!(!fec.tx.unwrap().is_initial());
+                assert_eq!(fec.tx.unwrap().fixed_dimensions(), None);
+                assert!(!fec.rx.unwrap().is_enabled());
+            }
+            other => panic!("unexpected inbound {other:?}"),
+        }
+        match &full.outbounds[0] {
+            crate::config::OutboundCfg::ShadowQuic(c) => {
+                let fec = c.fec.as_ref().unwrap();
+                assert!(fec.needs_client_negotiation());
+                let tx = fec.tx.unwrap();
+                assert!(tx.needs_negotiation());
+                assert_eq!(tx.resolved_dimensions(), Some((20, 16)));
+                assert_eq!(*tx.effective_flush_timeout(), 15);
+                let rx = fec.rx.unwrap();
+                assert!(rx.is_initial());
+                assert_eq!(rx.resolved_dimensions(), Some((10, 8)));
+                assert_eq!(*rx.effective_flush_timeout(), 10);
+            }
+            other => panic!("unexpected outbound {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fec_rejects_invalid_parameters_and_unknown_fields() {
+        for invalid in [
+            "fec:\n  tx:\n    n: 255\n    k: 0\n",
+            "fec:\n  tx:\n    n: 100\n    k: 100\n",
+            "fec:\n  rx:\n    n: 100\n    k: 120\n",
+            "fec:\n  tx:\n    n: 256\n    k: 233\n",
+            "fec:\n  tx:\n    n: 0\n    k: 5\n",
+            "fec:\n  tx:\n    n: 255\n",
+            "fec:\n  tx:\n    k: 233\n",
+            "fec:\n  tx:\n    enable: true\n    initial: true\n",
+            "fec:\n  tx:\n    enable: true\n    initial: true\n    n: 0\n    k: 0\n",
+            "fec:\n  tx:\n    n: 255\n    k: 233\n    extra: 1\n",
+            "fec:\n  enable: true\n",
+            "fec:\n  initial: true\n",
+            "fec:\n  unknown: true\n",
+        ] {
+            assert!(
+                serde_saphyr::from_str::<ShadowQuicClientCfg>(&format!("{CLIENT}{invalid}"))
+                    .is_err(),
+                "client accepted invalid config:\n{invalid}"
+            );
+            assert!(
+                serde_saphyr::from_str::<ShadowQuicServerCfg>(&format!("{SERVER}{invalid}"))
+                    .is_err(),
+                "server accepted invalid config:\n{invalid}"
             );
         }
     }
