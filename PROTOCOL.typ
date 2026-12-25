@@ -388,29 +388,32 @@ Note that the length of `ConnStats` is encoded in u32 and prepended to the messa
 Here is the serialized bytes stream of response ```rust Ok(ConnStats)```
 
 #protocol-table(
-  (1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr),
+  (1fr, 1fr, 1fr, 1fr, 1fr, 1fr),
+  header-rows: (0, 2),
   [*`Ok(0x0)`*],
   [*`len(0x42)`*],
   [*`lost_packets`*],
   [*`sent_packets`*],
   [*`rtt`*],
   [*`current_mtu`*],
-  [*`rx_source_symbols`*],
-  [*`rx_recovered_symbols`*],
-  [*`rx_repair_symbols`*],
-  [*`tx_source_symbols`*],
-  [*`tx_repair_symbols`*],
   [1],
   [4],
   [8],
   [8],
   [8],
   [2],
+  [*`rx_​source_​symbols`*],
+  [*`rx_​recovered_​symbols`*],
+  [*`rx_​repair_​symbols`*],
+  [*`tx_​source_​symbols`*],
+  [*`tx_​repair_​symbols`*],
+  [],
   [8],
   [8],
   [8],
   [8],
   [8],
+  [],
 )
 === `User` Subcommand
 `User` subcommand is used for runtime user management and per-user
@@ -545,25 +548,28 @@ killing connections of a missing user returns `Err(NotFound)`.
 future compatibility. The current payload length is `56 + username byte length`.
 
 #protocol-table(
-  (1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr,1fr),
+  (1fr, 1fr, 1fr, 1fr, 1fr),
+  header-rows: (0, 2),
   [*`LEN`*],
   [*`tcp_sent`*],
   [*`tcp_recv`*],
   [*`udp_sent`*],
   [*`udp_recv`*],
+  [4],
+  [8],
+  [8],
+  [8],
+  [8],
   [*`tcp_conns`*],
   [*`udp_conns`*],
   [*`conn_num`*],
   [*`username`*],
-  [4],
-  [8],
-  [8],
-  [8],
-  [8],
+  [],
   [8],
   [8],
   [4],
   [String MSG LEN],
+  [],
 )
 
 Here is the serialized bytes stream of response
