@@ -41,7 +41,7 @@ pub fn default_fec_flush_timeout() -> DurationMs {
 /// this endpoint's incoming FEC direction. Enabling/disabling and `initial`
 /// (predetermined 1-RTT activation vs. application-level negotiation) are
 /// independent for `tx` and `rx`.
-#[derive(Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct FecCfg {
     /// Outgoing FEC parameters for this endpoint.
@@ -100,22 +100,27 @@ impl FecCfg {
 }
 
 /// Directional Reed-Solomon RS(n, k) FEC parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FecDirectionCfg {
-    /// Enable FEC in this direction. Defaults to `true` when this direction block is present
-    /// (unless `n` is explicitly set to `0`).
+    /// Enable FEC in this direction. Defaults to `true` when this direction block is present.
+    /// `n: 0` or `redundancy: 0` disables it even if `enable` is true.
     pub enable: bool,
     /// Enable predetermined FEC immediately at 1-RTT start without negotiation in this direction.
-    /// Requires explicit `n` and `k` matching the peer's opposite direction. Defaults to `false`.
+    /// Requires explicit `n` and either `k` or `redundancy`, with the resulting dimensions
+    /// matching the peer's opposite direction. Defaults to `false`.
     pub initial: bool,
     /// Total codeword length `N` (`0` disables FEC in this direction; otherwise `2..=255`).
-    /// When omitted (`None`), a server accepts the client's advertised `n` during negotiation,
-    /// and a client defaults to `255`.
+    /// If neither `n` nor `redundancy` is set, a server accepts the client's advertised
+    /// dimensions during negotiation, and a client defaults to `RS(255, 233)`.
     pub n: Option<u8>,
-    /// Source block length `K` (`1 <= k < n` when `n > 0`).
-    /// When omitted (`None`), a server accepts the client's advertised `k` during negotiation,
-    /// and a client defaults to `233`.
+    /// Source block length `K` (`1 <= k < n` when `n > 0`). Specify with `n` or use
+    /// `redundancy` instead.
     pub k: Option<u8>,
+    /// Target ratio of repair symbols to source symbols, from `0.0` to `1.0` inclusive.
+    /// For example, `0.1` targets 10% extra repair data for full blocks. Positive ratios
+    /// derive `k` as `round(n / (1 + redundancy))`, clamped to `1..=n-1`, with `n` defaulting
+    /// to `255` for negotiation. A zero ratio disables this direction. Cannot be used with `k`.
+    pub redundancy: Option<f64>,
     /// Maximum wait time before sealing an incomplete block.
     /// When omitted (`None`), a server accepts the client's advertised `flush-timeout` during
     /// negotiation, and otherwise defaults to `10ms`.
@@ -129,6 +134,7 @@ impl Default for FecDirectionCfg {
             initial: false,
             n: Some(default_fec_n()),
             k: Some(default_fec_k()),
+            redundancy: None,
             flush_timeout: Some(default_fec_flush_timeout()),
         }
     }
@@ -136,7 +142,7 @@ impl Default for FecDirectionCfg {
 
 impl FecDirectionCfg {
     pub fn is_enabled(&self) -> bool {
-        self.enable && self.n != Some(0)
+        self.enable && self.n != Some(0) && self.redundancy != Some(0.0)
     }
 
     pub fn is_initial(&self) -> bool {
@@ -147,14 +153,12 @@ impl FecDirectionCfg {
         self.is_enabled() && !self.initial
     }
 
-    /// Returns explicit `(n, k)` if pinned on this direction (with `n > 0`).
+    /// Returns `(n, k)` when pinned by explicit dimensions or by `redundancy`.
     pub fn fixed_dimensions(&self) -> Option<(u8, u8)> {
-        if !self.is_enabled() {
-            return None;
-        }
-        match (self.n, self.k) {
-            (Some(n), Some(k)) if n > 0 => Some((n, k)),
-            _ => None,
+        if self.redundancy.is_some() || (self.n.is_some() && self.k.is_some()) {
+            self.resolved_dimensions()
+        } else {
+            None
         }
     }
 
@@ -163,15 +167,19 @@ impl FecDirectionCfg {
         if !self.is_enabled() {
             return None;
         }
-        Some((
-            self.n.unwrap_or_else(default_fec_n),
-            self.k.unwrap_or_else(default_fec_k),
-        ))
+        let n = self.n.unwrap_or_else(default_fec_n);
+        let k = match self.redundancy {
+            Some(_) if n < 2 => return None,
+            Some(redundancy) => (f64::from(n) / (1.0 + redundancy))
+                .round()
+                .clamp(1.0, f64::from(n - 1)) as u8,
+            None => self.k.unwrap_or_else(default_fec_k),
+        };
+        Some((n, k))
     }
 
     pub fn effective_flush_timeout(&self) -> DurationMs {
-        self.flush_timeout
-            .unwrap_or_else(default_fec_flush_timeout)
+        self.flush_timeout.unwrap_or_else(default_fec_flush_timeout)
     }
 
     pub fn effective_flush_timeout_ms_u32(&self) -> u32 {
@@ -179,32 +187,54 @@ impl FecDirectionCfg {
     }
 
     pub fn validate(&self) -> Result<(), crate::error::SError> {
-        match (self.n, self.k) {
-            (None, None) => {
+        match (self.n, self.k, self.redundancy) {
+            (_, Some(_), Some(_)) => {
+                return Err(crate::error::SError::InvalidConfig(
+                    "FEC direction cannot specify both k and redundancy".into(),
+                ));
+            }
+            (n, None, Some(redundancy)) => {
+                if !(0.0..=1.0).contains(&redundancy) {
+                    return Err(crate::error::SError::InvalidConfig(format!(
+                        "invalid FEC redundancy: require a ratio from 0.0 to 1.0, got {redundancy}"
+                    )));
+                }
+                if n == Some(1) {
+                    return Err(crate::error::SError::InvalidConfig(
+                        "invalid FEC parameters: n must be 0 or between 2 and 255".into(),
+                    ));
+                }
+                if self.enable && self.initial && redundancy > 0.0 && !matches!(n, Some(2..=255)) {
+                    return Err(crate::error::SError::InvalidConfig(
+                        "initial FEC with redundancy requires explicit n between 2 and 255".into(),
+                    ));
+                }
+            }
+            (None, None, None) => {
                 if self.enable && self.initial {
                     return Err(crate::error::SError::InvalidConfig(
                         "initial FEC requires explicit n and k parameters".into(),
                     ));
                 }
             }
-            (Some(0), None) | (Some(0), Some(0)) => {
+            (Some(0), None | Some(0), None) => {
                 if self.enable && self.initial {
                     return Err(crate::error::SError::InvalidConfig(
                         "initial FEC requires 1 <= k < n <= 255, got n=0".into(),
                     ));
                 }
             }
-            (Some(0), Some(k)) => {
+            (Some(0), Some(k), None) => {
                 return Err(crate::error::SError::InvalidConfig(format!(
                     "invalid FEC parameters: disabled direction (n=0) requires k=0, got k={k}"
                 )));
             }
-            (Some(_), None) | (None, Some(_)) => {
+            (Some(_), None, None) | (None, Some(_), None) => {
                 return Err(crate::error::SError::InvalidConfig(
                     "FEC direction requires both n and k when either is specified".into(),
                 ));
             }
-            (Some(n), Some(k)) => {
+            (Some(n), Some(k), None) => {
                 if k == 0 || k >= n {
                     return Err(crate::error::SError::InvalidConfig(format!(
                         "invalid FEC parameters: require 1 <= k < n <= 255, got n={n}, k={k}"
@@ -234,10 +264,12 @@ enum FecDirectionField {
     Initial,
     N,
     K,
+    Redundancy,
     FlushTimeout,
 }
 
-const FEC_DIRECTION_FIELDS: &[&str] = &["enable", "initial", "n", "k", "flush-timeout"];
+const FEC_DIRECTION_FIELDS: &[&str] =
+    &["enable", "initial", "n", "k", "redundancy", "flush-timeout"];
 
 impl<'de> Deserialize<'de> for FecDirectionField {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -247,7 +279,7 @@ impl<'de> Deserialize<'de> for FecDirectionField {
             type Value = FecDirectionField;
 
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("`enable`, `initial`, `n`, `k`, or `flush-timeout`")
+                f.write_str("`enable`, `initial`, `n`, `k`, `redundancy`, or `flush-timeout`")
             }
 
             fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
@@ -264,6 +296,7 @@ impl<'de> Deserialize<'de> for FecDirectionField {
                     "initial" => Ok(FecDirectionField::Initial),
                     "n" => Ok(FecDirectionField::N),
                     "k" => Ok(FecDirectionField::K),
+                    "redundancy" => Ok(FecDirectionField::Redundancy),
                     "flush-timeout" => Ok(FecDirectionField::FlushTimeout),
                     other => Err(E::unknown_field(other, FEC_DIRECTION_FIELDS)),
                 }
@@ -302,6 +335,7 @@ impl<'de> Deserialize<'de> for FecDirectionCfg {
                 let mut initial: Option<bool> = None;
                 let mut n: Option<u8> = None;
                 let mut k: Option<u8> = None;
+                let mut redundancy: Option<f64> = None;
                 let mut flush_timeout: Option<DurationMs> = None;
 
                 while let Some(field) = map.next_key::<FecDirectionField>()? {
@@ -330,6 +364,12 @@ impl<'de> Deserialize<'de> for FecDirectionCfg {
                             }
                             k = Some(map.next_value()?);
                         }
+                        FecDirectionField::Redundancy => {
+                            if redundancy.is_some() {
+                                return Err(A::Error::duplicate_field("redundancy"));
+                            }
+                            redundancy = Some(map.next_value()?);
+                        }
                         FecDirectionField::FlushTimeout => {
                             if flush_timeout.is_some() {
                                 return Err(A::Error::duplicate_field("flush-timeout"));
@@ -344,6 +384,7 @@ impl<'de> Deserialize<'de> for FecDirectionCfg {
                     initial: initial.unwrap_or(false),
                     n,
                     k,
+                    redundancy,
                     flush_timeout,
                 };
                 cfg.validate().map_err(A::Error::custom)?;
@@ -486,6 +527,15 @@ pub struct ShadowQuicServerCfg {
     pub send_window: Option<u64>,
 
     /// Optional QUIC-layer Reed-Solomon FEC configuration.
+    /// Disabled by default if unset. Enable each direction without pinning dimensions
+    /// to accept the client's advertised parameters.
+    /// ```yaml
+    /// fec:
+    ///   tx:
+    ///     enable: true
+    ///   rx:
+    ///     enable: true
+    /// ```
     #[serde(default)]
     pub fec: Option<FecCfg>,
 }
@@ -778,6 +828,16 @@ pub struct ShadowQuicClientCfg {
     pub port_hopping: PortHoppingCfg,
 
     /// Optional QUIC-layer Reed-Solomon FEC configuration.
+    /// Disabled by default if unset.
+    /// ```yaml
+    /// fec:
+    ///   tx:
+    ///     enable: true
+    ///     redundancy: 0.1 # Target 10% extra repair data for upload.
+    ///   rx:
+    ///     enable: true
+    ///     redundancy: 0.4 # Target 40% extra repair data for download.
+    /// ```
     #[serde(default)]
     pub fec: Option<FecCfg>,
 }
@@ -890,6 +950,7 @@ fec:
                     initial: true,
                     n: Some(255),
                     k: Some(233),
+                    redundancy: None,
                     flush_timeout: Some(12.into()),
                 })
             );
@@ -901,6 +962,7 @@ fec:
                     initial: false,
                     n: Some(128),
                     k: Some(112),
+                    redundancy: None,
                     flush_timeout: Some(20.into()),
                 })
             );
@@ -934,7 +996,7 @@ outbounds:
         enable: true
         initial: false
         n: 20
-        k: 16
+        redundancy: 0.25
         flush-timeout: 15ms
       rx:
         enable: true
@@ -960,6 +1022,8 @@ outbounds:
                 assert!(fec.needs_client_negotiation());
                 let tx = fec.tx.unwrap();
                 assert!(tx.needs_negotiation());
+                assert_eq!(tx.redundancy, Some(0.25));
+                assert_eq!(tx.fixed_dimensions(), Some((20, 16)));
                 assert_eq!(tx.resolved_dimensions(), Some((20, 16)));
                 assert_eq!(*tx.effective_flush_timeout(), 15);
                 let rx = fec.rx.unwrap();
@@ -968,6 +1032,52 @@ outbounds:
                 assert_eq!(*rx.effective_flush_timeout(), 10);
             }
             other => panic!("unexpected outbound {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fec_advertises_directional_redundancy_with_default_n() {
+        let yaml =
+            format!("{CLIENT}fec:\n  tx:\n    redundancy: 0.1\n  rx:\n    redundancy: 0.4\n");
+        let client: ShadowQuicClientCfg = serde_saphyr::from_str(&yaml).unwrap();
+        let fec = client.fec.unwrap();
+        assert!(fec.needs_client_negotiation());
+        let params = fec.to_client_fec_parameter();
+        assert_eq!((params.tx_n, params.tx_k), (255, 232));
+        assert_eq!((params.rx_n, params.rx_k), (255, 182));
+        params.validate().unwrap();
+    }
+
+    #[test]
+    fn fec_zero_redundancy_disables_the_direction() {
+        let fec: FecCfg =
+            serde_saphyr::from_str("tx: {enable: true, initial: true, redundancy: 0}").unwrap();
+        let tx = fec.tx.unwrap();
+        assert!(!tx.is_enabled());
+        assert!(!tx.is_initial());
+        assert!(!fec.needs_client_negotiation());
+        assert_eq!(tx.fixed_dimensions(), None);
+        assert_eq!(tx.resolved_dimensions(), None);
+        assert_eq!(fec.to_client_fec_parameter(), Default::default());
+    }
+
+    #[test]
+    fn fec_redundancy_keeps_dimensions_valid_at_range_limits() {
+        for (yaml, expected) in [
+            ("redundancy: 0.0001", (255, 254)),
+            ("redundancy: 1", (255, 128)),
+            ("{n: 2, redundancy: 0.01}", (2, 1)),
+        ] {
+            let direction: FecDirectionCfg = serde_saphyr::from_str(yaml).unwrap();
+            assert_eq!(direction.fixed_dimensions(), Some(expected));
+        }
+        for redundancy in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let direction = FecDirectionCfg {
+                k: None,
+                redundancy: Some(redundancy),
+                ..Default::default()
+            };
+            assert!(direction.validate().is_err());
         }
     }
 
@@ -981,6 +1091,12 @@ outbounds:
             "fec:\n  tx:\n    n: 0\n    k: 5\n",
             "fec:\n  tx:\n    n: 255\n",
             "fec:\n  tx:\n    k: 233\n",
+            "fec:\n  tx:\n    redundancy: -0.1\n",
+            "fec:\n  tx:\n    redundancy: 1.1\n",
+            "fec:\n  rx:\n    n: 1\n    redundancy: 0.2\n",
+            "fec:\n  tx:\n    n: 10\n    k: 8\n    redundancy: 0.25\n",
+            "fec:\n  tx:\n    initial: true\n    redundancy: 0.25\n",
+            "fec:\n  rx:\n    redundancy: 0.2\n    redundancy: 0.3\n",
             "fec:\n  tx:\n    enable: true\n    initial: true\n",
             "fec:\n  tx:\n    enable: true\n    initial: true\n    n: 0\n    k: 0\n",
             "fec:\n  tx:\n    n: 255\n    k: 233\n    extra: 1\n",

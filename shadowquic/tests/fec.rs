@@ -115,6 +115,7 @@ fn server_accept_any_dir() -> FecDirectionCfg {
         initial: false,
         n: None,
         k: None,
+        redundancy: None,
         flush_timeout: None,
     }
 }
@@ -125,6 +126,7 @@ fn disabled_dir() -> FecDirectionCfg {
         initial: false,
         n: None,
         k: None,
+        redundancy: None,
         flush_timeout: None,
     }
 }
@@ -187,10 +189,8 @@ async fn fec_negotiation_accepts_rejects_and_forbids_mutation() {
     sq_server.init().await.unwrap();
 
     // Connect a raw client without auto-negotiation so we can drive `negotiate_fec` / `advertise_fec`.
-    let sq_client = ShadowQuicClient::new(
-        client_cfg(srv_addr, None),
-        Arc::new(ResolverManager::new()),
-    );
+    let sq_client =
+        ShadowQuicClient::new(client_cfg(srv_addr, None), Arc::new(ResolverManager::new()));
     let conn = sq_client.get_conn().await.unwrap();
 
     // Invalid parameters must be rejected with Err(SQExtError::Other(_)) without locking out valid negotiation.
@@ -262,10 +262,16 @@ async fn negotiated_fec_recovers_lost_udp_datagrams_in_both_directions() {
     let srv_addr = unused_udp_addr();
     let relay = spawn_lossy_relay(srv_addr, 500, 1).await;
 
+    // RS(4, 3): three source symbols and one repair symbol (a 1/3 overhead).
+    let ratio_dir = FecDirectionCfg {
+        n: Some(4),
+        redundancy: Some(1.0 / 3.0),
+        ..server_accept_any_dir()
+    };
     let sq_server = ShadowQuicServer::new(server_cfg(
         srv_addr,
         Some(FecCfg {
-            tx: Some(server_accept_any_dir()),
+            tx: Some(ratio_dir),
             rx: Some(server_accept_any_dir()),
         }),
     ))
@@ -275,23 +281,20 @@ async fn negotiated_fec_recovers_lost_udp_datagrams_in_both_directions() {
     tokio::spawn(server_mgr.run());
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // RS(4, 3): 3 source symbols + 1 parity symbol per block, able to recover 1 lost source packet.
     let sq_client = ShadowQuicClient::new(
         client_cfg(
             relay.addr,
             Some(FecCfg {
                 tx: Some(FecDirectionCfg {
-                    enable: true,
-                    initial: false,
-                    n: Some(4),
-                    k: Some(3),
                     flush_timeout: Some(20.into()),
+                    ..ratio_dir
                 }),
                 rx: Some(FecDirectionCfg {
                     enable: true,
                     initial: false,
                     n: Some(4),
                     k: Some(3),
+                    redundancy: None,
                     flush_timeout: Some(20.into()),
                 }),
             }),
@@ -374,13 +377,15 @@ async fn initial_predetermined_fec_recovers_lost_udp_datagrams_with_asymmetric_p
         initial: true,
         n: Some(4),
         k: Some(3),
+        redundancy: None,
         flush_timeout: Some(20.into()),
     };
     let s2c = FecDirectionCfg {
         enable: true,
         initial: true,
         n: Some(5),
-        k: Some(3),
+        k: None,
+        redundancy: Some(2.0 / 3.0),
         flush_timeout: Some(20.into()),
     };
 
@@ -427,9 +432,7 @@ async fn initial_predetermined_fec_recovers_lost_udp_datagrams_with_asymmetric_p
 
     relay.armed.store(true, SeqCst);
 
-    let expected: Vec<Bytes> = (0u8..3)
-        .map(|i| Bytes::from(vec![0x40 + i; 700]))
-        .collect();
+    let expected: Vec<Bytes> = (0u8..3).map(|i| Bytes::from(vec![0x40 + i; 700])).collect();
     for payload in &expected {
         udp_send
             .send((payload.clone(), dst_addr.clone()))
@@ -471,6 +474,7 @@ async fn mixed_initial_and_negotiated_directions_recover_lost_datagrams() {
         initial: true,
         n: Some(4),
         k: Some(3),
+        redundancy: None,
         flush_timeout: Some(20.into()),
     };
 
@@ -497,6 +501,7 @@ async fn mixed_initial_and_negotiated_directions_recover_lost_datagrams() {
                     initial: false, // negotiated server->client
                     n: Some(5),
                     k: Some(3),
+                    redundancy: None,
                     flush_timeout: Some(20.into()),
                 }),
             }),
@@ -523,9 +528,7 @@ async fn mixed_initial_and_negotiated_directions_recover_lost_datagrams() {
 
     relay.armed.store(true, SeqCst);
 
-    let expected: Vec<Bytes> = (0u8..3)
-        .map(|i| Bytes::from(vec![0x50 + i; 700]))
-        .collect();
+    let expected: Vec<Bytes> = (0u8..3).map(|i| Bytes::from(vec![0x50 + i; 700])).collect();
     for payload in &expected {
         udp_send
             .send((payload.clone(), dst_addr.clone()))
@@ -559,11 +562,14 @@ async fn fec_negotiation_supports_independent_direction_disable_and_0rtt_resumpt
     let echo_addr = spawn_udp_echo().await;
     let srv_addr = unused_udp_addr();
 
-    // Server independently disables server TX (`enable: false`) while enabling server RX (`enable: true`).
+    // Zero redundancy disables server TX without disabling server RX.
     let sq_server = ShadowQuicServer::new(server_cfg(
         srv_addr,
         Some(FecCfg {
-            tx: Some(disabled_dir()),
+            tx: Some(FecDirectionCfg {
+                redundancy: Some(0.0),
+                ..server_accept_any_dir()
+            }),
             rx: Some(server_accept_any_dir()),
         }),
     ))
@@ -574,10 +580,8 @@ async fn fec_negotiation_supports_independent_direction_disable_and_0rtt_resumpt
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // 1. Client advertises both TX and RX; server accepts TX and independently rejects RX (`rx_n = 0`).
-    let raw_client = ShadowQuicClient::new(
-        client_cfg(srv_addr, None),
-        Arc::new(ResolverManager::new()),
-    );
+    let raw_client =
+        ShadowQuicClient::new(client_cfg(srv_addr, None), Arc::new(ResolverManager::new()));
     let conn1 = raw_client.get_conn().await.unwrap();
     let ack = negotiate_fec(
         &conn1,
@@ -618,6 +622,7 @@ async fn fec_negotiation_supports_independent_direction_disable_and_0rtt_resumpt
                 initial: false,
                 n: Some(4),
                 k: Some(3),
+                redundancy: None,
                 flush_timeout: Some(15.into()),
             }),
             rx: Some(disabled_dir()),

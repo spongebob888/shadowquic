@@ -17,17 +17,11 @@ inbounds:
     gso: true # Enable Quinn Generic Segmentation Offload (GSO)
     # fec:
     #   tx:
-    #     enable: false # true to allow server->client FEC (omit n/k to accept client's rx parameters)
-    #     initial: false # true to enable predetermined server->client FEC immediately in 1-RTT
-    #     n: 255
-    #     k: 233
-    #     flush-timeout: 10ms
+    #     enable: true # allow server-to-client FEC and accept the client's rx parameters
     #   rx:
-    #     enable: false # true to allow client->server FEC (omit n/k to accept client's tx parameters)
-    #     initial: false # true to arm predetermined client->server FEC immediately in 1-RTT
-    #     n: 255
-    #     k: 233
-    #     flush-timeout: 10ms
+    #     enable: true # allow client-to-server FEC and accept the client's tx parameters
+    # To pin a direction's dimensions, set n and k or use redundancy instead of k.
+    # For initial: true, set n explicitly and match the peer's opposite direction.
 outbounds:
   - tag: direct-outbound
     type: direct
