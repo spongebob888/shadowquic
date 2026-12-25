@@ -590,7 +590,8 @@ We build our own FEC extension for some reasons:
 - We simplified the FEC frame to decrease MTU overhead to 8 bytes.
 
 We extend three QUIC frams:
-- `SRC_SYMBOL_ID` frame: carrying the symbol id and block it. It is appended in the tail of a QUIC packet.
+- `SRC_SYMBOL_ID` frame: carrying the symbol id and block it. It is appended in the tail of a QUIC packet and MUST be the last frame of packet except padding.
+  zero padding is allowed after SY_SYMBOL_ID. 
   It doesn't carry any payload. The payload is encoded in normal QUIC frame. Type id is 0x3f01(quic varint).
   To make a source symbol recoverable, the frame(Stream Frame or Datagram Frame) protected by FEC MUST has an explicit length.
   Namely, `LEN` bit MUST be 1 in frame header.
@@ -616,7 +617,8 @@ SRC_SYMBOL_ID Frame {
 }
 
 ```
-It has a fixed size of 8 Byte indicating an 8 byte overhead on MTU size. `Block ID` can be wrapped back if exceeding the max value.
+It has a fixed size of 8 Byte indicating an 8 byte overhead on MTU size. `Block ID` can be wrapped back if exceeding the max value. Only zero padding is allowed
+after SRC_SYMBOL_ID within a packet.
 
 If, we can't collect enough number of packets for encoding, send only K_EFF source symbols and regarding remaining K_EFF,K_EFF+1, K-1, as conceptionally zero.
 Also, only sending R_EFF number of REPAIR_SYMBOL frame.
@@ -636,9 +638,10 @@ REPAIR_SYMBOL Frame {
 }
 ```
 The `K_EFF` is the effective number of symbols. The remaining symbols from `K_EFF`, `K_EFF+1`,...,`N-1` is conceptionally zero.
-`REPAIR_SYMBOL` payload has no length field. It extends to the end of packet.
+`REPAIR_SYMBOL` payload has no length field. It extends to the end of packet. But zero padding is still allowed.
 
-NEVER retransmit a `REPAIR_SYMBOL`
+NEVER retransmit a `REPAIR_SYMBOL` and for simplicity, `REPAIR_SYMBOL` always occupys one packet.
+Trailing zero doesn't affect decoding so zero padding is allowed for `REPAIR_SYMBOL` packet. 
 
 `REPAIR_SYMBOL` may exceed MTU size due to Packet Number Length change or MTU change within a block. In such a case it should be discarded.
 
