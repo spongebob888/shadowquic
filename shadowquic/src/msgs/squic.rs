@@ -109,6 +109,11 @@ pub struct ConnStats {
     /// In unit of milliseconds
     pub rtt: f64,
     pub current_mtu: u16,
+    pub rx_source_symbols: u64,
+    pub rx_recovered_symbols: u64,
+    pub rx_repair_symbols: u64,
+    pub tx_source_symbols: u64,
+    pub tx_repair_symbols: u64,
 }
 
 #[derive(PartialEq)]

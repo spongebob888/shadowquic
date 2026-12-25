@@ -172,7 +172,9 @@ listing and probing. Each entry contains `tag` and a `quality` object:
 - `sq_conn_stats`: the latest available cached `SQConnStats`, or `null` when
   unsupported, disconnected, or no sample exists. Expose `uplink` and `downlink`
   using the existing `ConnStats` fields (`lost_packets`, `sent_packets`, `rtt`,
-  and `current_mtu`); `rtt` is in milliseconds and `current_mtu` is in bytes.
+  `current_mtu`, and the `tx_`/`rx_` FEC symbol counters); `rtt` is in
+  milliseconds, `current_mtu` is in bytes, and the symbol counters reflect
+  QUIC-level FEC activity (zero when FEC is disabled or unsupported).
   Expose the sample timestamp as `sample_age_ms` and the connection birth time as
   `duration_ms` (elapsed connection lifetime). Compute both against the same
   current monotonic instant when constructing the API snapshot.

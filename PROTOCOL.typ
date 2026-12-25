@@ -351,13 +351,23 @@ Here is the list of supported subcommands
 The response can be expressed by RUST data struct,```rust Result<ConnStats, ExtError>```:
 ```rust
 pub struct ConnStats {
-    /// The length of the this data, 8+8+8+2=26
+    /// The length of the this data, 8+8+8+2+8*5=66
     pub len: u32,
     pub lost_packets: u64,
     pub sent_packets: u64,
     /// In unit of milliseconds
     pub rtt: f64,
     pub current_mtu: u16,
+    /// FEC source symbols received on the connection
+    pub rx_source_symbols: u64,
+    /// FEC source symbols reconstructed from repair symbols
+    pub rx_recovered_symbols: u64,
+    /// FEC repair symbols received on the connection
+    pub rx_repair_symbols: u64,
+    /// FEC source symbols sent on the connection
+    pub tx_source_symbols: u64,
+    /// FEC repair symbols sent on the connection
+    pub tx_repair_symbols: u64,
 }
 /// 1 byte tag for enum variant
 #[repr(u8)]
@@ -378,19 +388,29 @@ Note that the length of `ConnStats` is encoded in u32 and prepended to the messa
 Here is the serialized bytes stream of response ```rust Ok(ConnStats)```
 
 #protocol-table(
-  (1fr, 1fr, 1fr, 1fr, 1fr, 1fr),
+  (1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr),
   [*`Ok(0x0)`*],
-  [*`len(0x1a)`*],
+  [*`len(0x42)`*],
   [*`lost_packets`*],
   [*`sent_packets`*],
   [*`rtt`*],
   [*`current_mtu`*],
+  [*`rx_source_symbols`*],
+  [*`rx_recovered_symbols`*],
+  [*`rx_repair_symbols`*],
+  [*`tx_source_symbols`*],
+  [*`tx_repair_symbols`*],
   [1],
   [4],
   [8],
   [8],
   [8],
   [2],
+  [8],
+  [8],
+  [8],
+  [8],
+  [8],
 )
 === `User` Subcommand
 `User` subcommand is used for runtime user management and per-user

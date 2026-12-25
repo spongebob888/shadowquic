@@ -58,6 +58,11 @@ impl SQStatsTrait for FixtureOutbound {
             sent_packets: self.calls.load(Ordering::Relaxed) as u64,
             rtt: 1.5,
             current_mtu: 1280,
+            rx_source_symbols: 0,
+            rx_recovered_symbols: 0,
+            rx_repair_symbols: 0,
+            tx_source_symbols: 0,
+            tx_repair_symbols: 0,
         };
         let sampled_at = Instant::now();
         Some(crate::squic::SQConnStats {

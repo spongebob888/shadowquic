@@ -300,9 +300,9 @@ impl<C: QuicConnection> SQServerConn<C> {
                             ((0, 0, 0), false)
                         } else {
                             let (n, k) = srx.fixed_dimensions().unwrap_or((req.tx_n, req.tx_k));
-                            let ft = srx.flush_timeout.map_or(req.tx_flush_timeout, |d| {
-                                (*d).min(u32::MAX as u64) as u32
-                            });
+                            let ft = srx
+                                .flush_timeout
+                                .map_or(req.tx_flush_timeout, |d| (*d).min(u32::MAX as u64) as u32);
                             ((n, k, ft), true)
                         }
                     }
@@ -329,14 +329,12 @@ impl<C: QuicConnection> SQServerConn<C> {
                         if req.rx_n == 0 {
                             ((0, 0, 0), false)
                         } else {
-                            let ft = stx.flush_timeout.map_or(req.rx_flush_timeout, |d| {
-                                (*d).min(u32::MAX as u64) as u32
-                            });
+                            let ft = stx
+                                .flush_timeout
+                                .map_or(req.rx_flush_timeout, |d| (*d).min(u32::MAX as u64) as u32);
                             match stx.fixed_dimensions() {
                                 None => ((req.rx_n, req.rx_k, ft), true),
-                                Some((stx_n, stx_k))
-                                    if stx_n == req.rx_n && stx_k == req.rx_k =>
-                                {
+                                Some((stx_n, stx_k)) if stx_n == req.rx_n && stx_k == req.rx_k => {
                                     ((stx_n, stx_k, ft), true)
                                 }
                                 Some(_) => ((0, 0, 0), false),

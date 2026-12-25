@@ -410,6 +410,11 @@ fn log_conn_stats(stats: &ConnStats, direction: &'static str) {
         packet_loss_rate=%format!("{:.2}%", stats.lost_packets as f32 / (stats.sent_packets + 1) as f32 * 100.0),
         rtt = %format!("{:.1}ms", stats.rtt),
         mtu = stats.current_mtu,
+        tx_source_symbols = stats.tx_source_symbols,
+        tx_repair_symbols = stats.tx_repair_symbols,
+        rx_source_symbols = stats.rx_source_symbols,
+        rx_repair_symbols = stats.rx_repair_symbols,
+        rx_recovered_symbols = stats.rx_recovered_symbols,
         "{} connection stats",
         direction
     );
