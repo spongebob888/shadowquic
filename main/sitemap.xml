@@ -103,6 +103,9 @@
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/brutalparams/</loc>
       </url>
       <url>
+        <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/dnsstrategy/</loc>
+      </url>
+      <url>
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/socketopt/</loc>
       </url>
       <url>
@@ -116,9 +119,6 @@
       </url>
       <url>
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/quicpath/</loc>
-      </url>
-      <url>
-        <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/dnsstrategy/</loc>
       </url>
       <url>
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/snifferrule/</loc>

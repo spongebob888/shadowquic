@@ -1183,6 +1183,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#addr-dns-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>addr-dns-strategy</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#cipher-suite-preference" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1992,6 +2003,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../shared/dnsstrategy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  DNS strategy
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../shared/socketopt/" class="md-nav__link">
         
   
@@ -2108,33 +2146,6 @@
     
   
   Quic path
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../shared/dnsstrategy/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-  DNS strategy
 
     
   </span>
@@ -2812,6 +2823,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#addr-dns-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>addr-dns-strategy</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#cipher-suite-preference" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2914,7 +2936,7 @@
 <p>password, must be the same as the server</p>
 <h3 id="addr"><code>addr</code><a class="headerlink" href="#addr" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Type:</strong> <code>string</code></li>
+<li><strong>Type:</strong> <code>SocksAddr</code></li>
 <li><strong>Required:</strong> <strong>yes</strong></li>
 </ul>
 <p>Shadowquic server address. example: <code>127.0.0.0.1:443</code>, <code>www.server.com:443</code>, <code>[ff::f1]:4443</code></p>
@@ -3102,6 +3124,13 @@ acknowledgement. Left out, the transport's own default is kept.</p>
 <li><strong>Required:</strong> no</li>
 </ul>
 <p>DNS resolver used to resolve the server address.</p>
+<h3 id="addr-dns-strategy"><code>addr-dns-strategy</code><a class="headerlink" href="#addr-dns-strategy" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Type:</strong> <a href="../../shared/dnsstrategy/"><code>DnsStrategy</code></a></li>
+<li><strong>Required:</strong> no</li>
+<li><strong>Default:</strong> <code>prefer-ipv4</code></li>
+</ul>
+<p>Dns Strategy for server address resolution</p>
 <h3 id="cipher-suite-preference"><code>cipher-suite-preference</code><a class="headerlink" href="#cipher-suite-preference" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Type:</strong> list of <a href="../../shared/ciphersuitepreference/"><code>CipherSuitePreference</code></a> <em>(optional)</em></li>

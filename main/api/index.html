@@ -1594,6 +1594,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../configuration/shared/dnsstrategy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  DNS strategy
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../configuration/shared/socketopt/" class="md-nav__link">
         
   
@@ -1710,33 +1737,6 @@
     
   
   Quic path
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../configuration/shared/dnsstrategy/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-  DNS strategy
 
     
   </span>
@@ -2386,6 +2386,8 @@ an entry in the <code>outbounds</code> list of a config file. The outbound must 
 <p>With multiple outbounds, select the target by tag:
 <code>shadowquic api --outbound proxy-out list-users</code>.
 When only one outbound is configured, the tag option may be omitted.</p>
+<p>The <code>api</code> subcommand uses the system DNS resolver for the server hostname,
+ignoring the outbound's <code>addr-resolver</code> but still honoring <code>addr-dns-strategy</code>.</p>
 <p>The configured outbound username must start with <code>admin</code>, such as <code>admin</code>,
 <code>admin_bob</code>, or <code>admin123</code>. Other users can still proxy traffic, but API calls
 return <code>PermissionDenied</code>.</p>

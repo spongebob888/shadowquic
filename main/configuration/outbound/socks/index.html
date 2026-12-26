@@ -887,6 +887,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#addr-dns-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>addr-dns-strategy</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#tag" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1772,6 +1783,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../shared/dnsstrategy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  DNS strategy
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../shared/socketopt/" class="md-nav__link">
         
   
@@ -1888,33 +1926,6 @@
     
   
   Quic path
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../shared/dnsstrategy/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-  DNS strategy
 
     
   </span>
@@ -2350,6 +2361,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#addr-dns-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>addr-dns-strategy</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#tag" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2466,6 +2488,13 @@ Defaults to 60 seconds. Zero disables the timeout.</p>
 <li><strong>Required:</strong> no</li>
 </ul>
 <p>DNS resolver used to resolve the server address.</p>
+<h3 id="addr-dns-strategy"><code>addr-dns-strategy</code><a class="headerlink" href="#addr-dns-strategy" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Type:</strong> <a href="../../shared/dnsstrategy/"><code>DnsStrategy</code></a></li>
+<li><strong>Required:</strong> no</li>
+<li><strong>Default:</strong> <code>prefer-ipv4</code></li>
+</ul>
+<p>Address family selection for the server hostname.</p>
 <h3 id="tag"><code>tag</code><a class="headerlink" href="#tag" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Type:</strong> <code>string</code></li>
@@ -2474,7 +2503,7 @@ Defaults to 60 seconds. Zero disables the timeout.</p>
 <p>Required label for this endpoint.</p>
 <h3 id="addr"><code>addr</code><a class="headerlink" href="#addr" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Type:</strong> <code>string</code></li>
+<li><strong>Type:</strong> <code>SocksAddr</code></li>
 <li><strong>Required:</strong> <strong>yes</strong></li>
 </ul>
 <h3 id="username"><code>username</code><a class="headerlink" href="#username" title="Permanent link">&para;</a></h3>

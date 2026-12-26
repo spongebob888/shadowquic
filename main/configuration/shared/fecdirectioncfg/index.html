@@ -1609,6 +1609,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../dnsstrategy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  DNS strategy
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../socketopt/" class="md-nav__link">
         
   
@@ -1725,33 +1752,6 @@
     
   
   Quic path
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../dnsstrategy/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-  DNS strategy
 
     
   </span>
@@ -2410,10 +2410,10 @@ dimensions during negotiation, and a client defaults to <code>RS(255, 233)</code
 <li><strong>Type:</strong> <code>f64</code> <em>(optional)</em></li>
 <li><strong>Required:</strong> no</li>
 </ul>
-<p>Target ratio of repair symbols to source symbols, from <code>0.0</code> to <code>1.0</code> inclusive.
-For example, <code>0.1</code> targets 10% extra repair data for full blocks. Positive ratios
-derive <code>k</code> as <code>round(n / (1 + redundancy))</code>, clamped to <code>1..=n-1</code>, with <code>n</code> defaulting
-to <code>255</code> for negotiation. A zero ratio disables this direction. Cannot be used with <code>k</code>.</p>
+<p>Target fraction of repair symbols in a full block (<code>1 - k / n</code>), in <code>[0.0, 1.0)</code>.
+For example, <code>0.1</code> targets 10% of all symbols as repair symbols. Positive fractions
+derive <code>k</code> as <code>round(n * (1 - redundancy))</code>, clamped to <code>1..=n-1</code>, with <code>n</code> defaulting
+to <code>255</code> for negotiation. A zero fraction disables this direction. Cannot be used with <code>k</code>.</p>
 <h3 id="flush_timeout"><code>flush_timeout</code><a class="headerlink" href="#flush_timeout" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Type:</strong> <a href="../durationms/"><code>DurationMs</code></a> <em>(optional)</em></li>
