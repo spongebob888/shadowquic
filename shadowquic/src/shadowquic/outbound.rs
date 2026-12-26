@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, OnceCell, SetOnce};
 use tracing::{Instrument, instrument};
 
-use super::quinn_wrapper::EndClient;
+use super::quinn_wrapper::{ClientHooks, EndClient};
 use tracing::{error, info};
 
 use crate::{
@@ -37,6 +37,8 @@ pub struct ShadowQuicClient {
     pub quic_end: OnceCell<EndClient>,
     pub addr_resolver: Arc<dyn crate::dns::DnsService>,
     pub socket_factory: Arc<dyn SocketFactory>,
+    /// Customizations of the QUIC endpoint, applied when it is created.
+    pub quic_hooks: ClientHooks,
 }
 impl ShadowQuicClient {
     pub fn new(cfg: ShadowQuicClientCfg, resolver_manager: Arc<ResolverManager>) -> Self {
@@ -63,10 +65,11 @@ impl ShadowQuicClient {
             }),
             addr_resolver,
             config: cfg,
+            quic_hooks: ClientHooks::default(),
         }
     }
     pub async fn init_endpoint(&self) -> Result<EndClient, SError> {
-        EndClient::new_with_socket_factory(&self.config, self.socket_factory.clone()).await
+        EndClient::new_with_hooks(&self.config, self.socket_factory.clone(), &self.quic_hooks).await
     }
 
     pub async fn get_conn(&self) -> Result<ShadowQuicConn, SError> {
