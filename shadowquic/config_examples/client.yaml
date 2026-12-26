@@ -25,13 +25,13 @@ outbounds:
     #   tx:
     #     enable: true
     #     initial: false # true requires explicit n and matching dimensions on server fec.rx
-    #     redundancy: 0.1 # target 10% extra repair data for upload; 0 disables FEC
+    #     redundancy: 0.1 # target 10% repair symbols out of all upload FEC symbols; 0 disables FEC
     #     # n: 255 # defaults to 255 with redundancy; specify n and k instead for exact dimensions
     #     flush-timeout: 10ms
     #   rx:
     #     enable: true
     #     initial: false # true requires explicit n and matching dimensions on server fec.tx
-    #     redundancy: 0.4 # target 40% extra repair data for download
+    #     redundancy: 0.4 # target 40% repair symbols out of all download FEC symbols
     #     flush-timeout: 10ms
 # Build with --features plugin to enable request routing. Use either inline
 # source or a file path, not both.

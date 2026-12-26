@@ -276,10 +276,10 @@ async fn negotiated_fec_recovers_lost_udp_datagrams_in_both_directions() {
     let srv_addr = unused_udp_addr();
     let relay = spawn_lossy_relay(srv_addr, 500, 1).await;
 
-    // RS(4, 3): three source symbols and one repair symbol (a 1/3 overhead).
+    // RS(4, 3): one of the four symbols is a repair symbol.
     let ratio_dir = FecDirectionCfg {
         n: Some(4),
-        redundancy: Some(1.0 / 3.0),
+        redundancy: Some(0.25),
         ..server_accept_any_dir()
     };
     let sq_server = ShadowQuicServer::new(server_cfg(
@@ -399,7 +399,7 @@ async fn initial_predetermined_fec_recovers_lost_udp_datagrams_with_asymmetric_p
         initial: true,
         n: Some(5),
         k: None,
-        redundancy: Some(2.0 / 3.0),
+        redundancy: Some(0.4),
         flush_timeout: Some(20.into()),
     };
 

@@ -118,10 +118,10 @@ pub struct FecDirectionCfg {
     /// Source block length `K` (`1 <= k < n` when `n > 0`). Specify with `n` or use
     /// `redundancy` instead.
     pub k: Option<u8>,
-    /// Target ratio of repair symbols to source symbols, from `0.0` to `1.0` inclusive.
-    /// For example, `0.1` targets 10% extra repair data for full blocks. Positive ratios
-    /// derive `k` as `round(n / (1 + redundancy))`, clamped to `1..=n-1`, with `n` defaulting
-    /// to `255` for negotiation. A zero ratio disables this direction. Cannot be used with `k`.
+    /// Target fraction of repair symbols in a full block (`1 - k / n`), in `[0.0, 1.0)`.
+    /// For example, `0.1` targets 10% of all symbols as repair symbols. Positive fractions
+    /// derive `k` as `round(n * (1 - redundancy))`, clamped to `1..=n-1`, with `n` defaulting
+    /// to `255` for negotiation. A zero fraction disables this direction. Cannot be used with `k`.
     pub redundancy: Option<f64>,
     /// Maximum wait time before sealing an incomplete block.
     /// When omitted (`None`), a server accepts the client's advertised `flush-timeout` during
@@ -172,7 +172,7 @@ impl FecDirectionCfg {
         let n = self.n.unwrap_or_else(default_fec_n);
         let k = match self.redundancy {
             Some(_) if n < 2 => return None,
-            Some(redundancy) => (f64::from(n) / (1.0 + redundancy))
+            Some(redundancy) => (f64::from(n) * (1.0 - redundancy))
                 .round()
                 .clamp(1.0, f64::from(n - 1)) as u8,
             None => self.k.unwrap_or_else(default_fec_k),
@@ -196,9 +196,9 @@ impl FecDirectionCfg {
                 ));
             }
             (n, None, Some(redundancy)) => {
-                if !(0.0..=1.0).contains(&redundancy) {
+                if !(0.0..1.0).contains(&redundancy) {
                     return Err(crate::error::SError::InvalidConfig(format!(
-                        "invalid FEC redundancy: require a ratio from 0.0 to 1.0, got {redundancy}"
+                        "invalid FEC redundancy: require 0.0 <= redundancy < 1.0, got {redundancy}"
                     )));
                 }
                 if n == Some(1) {
@@ -1030,8 +1030,8 @@ outbounds:
                 let tx = fec.tx.unwrap();
                 assert!(tx.needs_negotiation());
                 assert_eq!(tx.redundancy, Some(0.25));
-                assert_eq!(tx.fixed_dimensions(), Some((20, 16)));
-                assert_eq!(tx.resolved_dimensions(), Some((20, 16)));
+                assert_eq!(tx.fixed_dimensions(), Some((20, 15)));
+                assert_eq!(tx.resolved_dimensions(), Some((20, 15)));
                 assert_eq!(*tx.effective_flush_timeout(), 15);
                 let rx = fec.rx.unwrap();
                 assert!(rx.is_initial());
@@ -1050,8 +1050,8 @@ outbounds:
         let fec = client.fec.unwrap();
         assert!(fec.needs_client_negotiation());
         let params = fec.to_client_fec_parameter();
-        assert_eq!((params.tx_n, params.tx_k), (255, 232));
-        assert_eq!((params.rx_n, params.rx_k), (255, 182));
+        assert_eq!((params.tx_n, params.tx_k), (255, 230));
+        assert_eq!((params.rx_n, params.rx_k), (255, 153));
         params.validate().unwrap();
     }
 
@@ -1072,7 +1072,7 @@ outbounds:
     fn fec_redundancy_keeps_dimensions_valid_at_range_limits() {
         for (yaml, expected) in [
             ("redundancy: 0.0001", (255, 254)),
-            ("redundancy: 1", (255, 128)),
+            ("redundancy: 0.9999", (255, 1)),
             ("{n: 2, redundancy: 0.01}", (2, 1)),
         ] {
             let direction: FecDirectionCfg = serde_saphyr::from_str(yaml).unwrap();
@@ -1099,6 +1099,7 @@ outbounds:
             "fec:\n  tx:\n    n: 255\n",
             "fec:\n  tx:\n    k: 233\n",
             "fec:\n  tx:\n    redundancy: -0.1\n",
+            "fec:\n  tx:\n    redundancy: 1\n",
             "fec:\n  tx:\n    redundancy: 1.1\n",
             "fec:\n  rx:\n    n: 1\n    redundancy: 0.2\n",
             "fec:\n  tx:\n    n: 10\n    k: 8\n    redundancy: 0.25\n",
