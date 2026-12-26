@@ -87,6 +87,7 @@ impl FecCfg {
             })
             .unwrap_or((0, 0, 0));
         crate::msgs::squic::FECParameter {
+            version: crate::msgs::squic::FEC_PARAMETER_VERSION,
             tx_n,
             tx_k,
             tx_adaptive: 0,

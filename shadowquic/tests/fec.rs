@@ -20,7 +20,7 @@ use shadowquic::{
     dns::ResolverManager,
     msgs::{
         socks5::SocksAddr,
-        squic::{FECParameter, SQExtError},
+        squic::{FEC_PARAMETER_VERSION, FECParameter, SQExtError},
     },
     shadowquic::{inbound::ShadowQuicServer, outbound::ShadowQuicClient},
     squic::outbound::{advertise_fec, associate_udp, negotiate_fec},
@@ -193,7 +193,20 @@ async fn fec_negotiation_accepts_rejects_and_forbids_mutation() {
         ShadowQuicClient::new(client_cfg(srv_addr, None), Arc::new(ResolverManager::new()));
     let conn = sq_client.get_conn().await.unwrap();
 
-    // Invalid parameters must be rejected with Err(SQExtError::Other(_)) without locking out valid negotiation.
+    // Invalid version or parameters must be rejected with Err(SQExtError::Other(_)) without locking out valid negotiation.
+    let bad_version = advertise_fec(
+        &conn,
+        FECParameter {
+            version: 2,
+            tx_n: 10,
+            tx_k: 8,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(bad_version, Err(SQExtError::Other(_))));
+
     let bad = advertise_fec(
         &conn,
         FECParameter {
@@ -208,6 +221,7 @@ async fn fec_negotiation_accepts_rejects_and_forbids_mutation() {
 
     // Valid asymmetric negotiation succeeds and echoes client-perspective parameters.
     let desired = FECParameter {
+        version: FEC_PARAMETER_VERSION,
         tx_n: 10,
         tx_k: 8,
         tx_adaptive: 0,
@@ -586,6 +600,7 @@ async fn fec_negotiation_supports_independent_direction_disable_and_0rtt_resumpt
     let ack = negotiate_fec(
         &conn1,
         FECParameter {
+            version: FEC_PARAMETER_VERSION,
             tx_n: 4,
             tx_k: 3,
             tx_adaptive: 0,
@@ -602,6 +617,7 @@ async fn fec_negotiation_supports_independent_direction_disable_and_0rtt_resumpt
     assert_eq!(
         ack,
         FECParameter {
+            version: FEC_PARAMETER_VERSION,
             tx_n: 4,
             tx_k: 3,
             tx_adaptive: 0,

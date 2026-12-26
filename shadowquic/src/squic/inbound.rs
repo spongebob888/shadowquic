@@ -20,8 +20,8 @@ use crate::{
         SEncode,
         socks5::SocksAddr,
         squic::{
-            ExtOpcodeConn, ExtOpcodeFec, ExtOpcodeUser, FECParameter, SQ_REQ_AUTHENTICATE,
-            SQExtError, SQExtOpcode, SQReq, SunnyCredential, UserStats,
+            ExtOpcodeConn, ExtOpcodeFec, ExtOpcodeUser, FEC_PARAMETER_VERSION, FECParameter,
+            SQ_REQ_AUTHENTICATE, SQExtError, SQExtOpcode, SQReq, SunnyCredential, UserStats,
         },
     },
     quic::QuicConnection,
@@ -366,6 +366,7 @@ impl<C: QuicConnection> SQServerConn<C> {
                 }
 
                 let resp = FECParameter {
+                    version: FEC_PARAMETER_VERSION,
                     tx_n,
                     tx_k,
                     tx_adaptive: 0,
