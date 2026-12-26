@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{Mutex, OnceCell, SetOnce};
+use tokio::sync::{Mutex, SetOnce};
 use tracing::{Instrument, instrument};
 
 use super::quinn_wrapper::EndClient;
@@ -34,7 +34,6 @@ fn port_hopping_interval(interval: u64, jitter: u64) -> u64 {
 pub struct ShadowQuicClient {
     pub quic_conn: Mutex<Option<ShadowQuicConn>>,
     pub config: ShadowQuicClientCfg,
-    pub quic_end: OnceCell<EndClient>,
     pub addr_resolver: Arc<dyn crate::dns::DnsService>,
     pub socket_factory: Arc<dyn SocketFactory>,
 }
@@ -52,7 +51,6 @@ impl ShadowQuicClient {
             .unwrap_or_else(|| panic!("dns resolver not found: {}", tag));
         Self {
             quic_conn: Mutex::new(None),
-            quic_end: OnceCell::new(),
             socket_factory: Arc::new(UdpSocketFactory {
                 addr: cfg.addr.clone(),
                 interface: cfg.socket_opt.bind_interface.clone(),
@@ -78,11 +76,7 @@ impl ShadowQuicClient {
             server.is_domain().then_some(&self.config.addr_dns_strategy),
         )
         .await?;
-        let end = self
-            .quic_end
-            .get_or_try_init(|| self.init_endpoint())
-            .await?
-            .clone();
+        let end = self.init_endpoint().await?.clone();
         let quic_conn = end.connect(addr, &self.config.server_name).await?;
         let is_1rtt_ready = quic_conn.is_jls() == Some(true);
 

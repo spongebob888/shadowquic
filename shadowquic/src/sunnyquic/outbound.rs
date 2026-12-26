@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use std::sync::Arc;
-use tokio::sync::{Mutex, OnceCell, SetOnce};
+use tokio::sync::{Mutex, SetOnce};
 use tracing::{Instrument, instrument};
 
 use super::EndClient;
@@ -64,7 +64,6 @@ pub(super) fn client_socket_factories(
 pub struct SunnyQuicClient {
     pub quic_conn: Mutex<Option<SunnyQuicConn>>,
     pub config: SunnyQuicClientCfg,
-    pub quic_end: OnceCell<EndClient>,
     pub addr_resolver: Arc<dyn crate::dns::DnsService>,
     // Each path has one SocketFactory
     pub socket_factory: Vec<Arc<dyn SocketFactory>>,
@@ -84,7 +83,6 @@ impl SunnyQuicClient {
         let factories = client_socket_factories(&cfg, addr_resolver.clone(), false);
         Self {
             quic_conn: Mutex::new(None),
-            quic_end: OnceCell::new(),
             socket_factory: factories,
             addr_resolver,
             config: cfg,
@@ -102,11 +100,8 @@ impl SunnyQuicClient {
             server.is_domain().then_some(&self.config.addr_dns_strategy),
         )
         .await?;
-        let end = self
-            .quic_end
-            .get_or_try_init(|| self.init_endpoint())
-            .await?;
-        let conn = QuicClient::connect(end, addr, &self.config.server_name).await?;
+        let end = self.init_endpoint().await?;
+        let conn = QuicClient::connect(&end, addr, &self.config.server_name).await?;
 
         #[cfg(feature = "sunnyquic-noq")]
         if !self.config.extra_paths.is_empty() {
