@@ -663,7 +663,7 @@ REPAIR_SYMBOL Frame {
   Payload,
 }
 ```
-The `K_EFF` is the effective number of symbols. The remaining symbols from `K_EFF`, `K_EFF+1`,...,`N-1` is conceptionally zero.
+The `K_EFF` is the effective number of symbols. The remaining symbols from `K_EFF`, `K_EFF+1`,...,`K-1` is conceptionally zero.
 `REPAIR_SYMBOL` payload has no length field. It extends to the end of packet. But zero padding is still allowed.
 
 NEVER retransmit a `REPAIR_SYMBOL` and for simplicity, `REPAIR_SYMBOL` always occupys one packet.
@@ -721,9 +721,9 @@ disabled by the server.
 
 Note that tx/rx are independent: enabling/disabling FEC and using predetermined initial FEC vs. application-level negotiation are configured independently for each direction.
 
-Negotiation Steps:
+Negotiation methods:
 1. Each peer could send FEC protected packet after handshake in 1RTT data. In this case, FEC parameters must be
- predetermined by both peer.
+ predetermined by both peer. User MUST ensure that both peer use the same `N,K`  parameters or wrong symbols may be rescovered.
 2. Client could advertise FEC parameters for TX/RX. The server will respond it with its acknowledged FEC parameters in
  2 ways:
  a. Accept, respond the parameters the server used
@@ -732,7 +732,114 @@ Negotiation Steps:
 During the life of one connection, it is NOT allowed to change `FECParameter`. And once FEC is enabled, it is not allowed
 to turn it off.
 
-If the peer receives FEC protected packet before enabled, it should be contained.
+If the peer receives FEC protected packet before enabled, it should be tolerated without terminating the connection.
 
 == Adaptive Redundancy(TO BE DONE)
 Sender can use shortening and puncture to change redundancy adaptively.
+
+== Encoding and Decoding Matrix
+
+=== Finite Field
+ShadowQUIC FEC operates over the binary extension field $"GF"(2^8) = "GF"(2)[x] / (p(x))$ defined by the primitive polynomial `0x11d`:
+
+$ p(x) = x^8 + x^4 + x^3 + x^2 + 1 $
+
+Each byte $a$ ($0 <= a <= 255$) represents the polynomial $sum_(i = 0)^7 a_i x^i$ where $a_i$ is bit $i$ (`(a >> i) & 1`). Field addition and subtraction are both bitwise XOR ($xor$), `0x00` is the additive identity, `0x01` is the multiplicative identity, multiplication ($dot$) is polynomial multiplication modulo $p(x)$, and the multiplicative inverse of any nonzero element $a != 0$ is $a^(-1) = a^254$.
+
+=== Block Alignment and Encoding Matrix
+For a configured `RS(N, K)` code ($1 <= K < N <= 255$):
+- Source symbols carry `Symbol ID` $c$ with $0 <= c < #raw("K_EFF") <= K$. Shortened virtual source symbols for $#raw("K_EFF") <= c < K$ are treated as all-zero rows.
+- Repair symbols carry `Symbol ID` $r$ with $K <= r < N$ (emitted sequentially for $r = K, K + 1, ..., K + #raw("R_EFF") - 1$).
+- Let $W$ be the maximum coded payload length (in bytes, excluding `SRC_SYMBOL_ID` and packet trailing padding) among the $#raw("K_EFF")$ source symbols in the block. During coding, each source symbol $bold(s)_c$ of length less than $W$ is implicitly right-padded with `0x00` bytes to form a $1 times W$ row over $"GF"(2^8)$.
+
+The $N times K$ systematic generator matrix $bold(G)$ stacks the $K times K$ identity matrix $bold(I)_K$ above an $(N - K) times K$ column-normalized Cauchy parity matrix $bold(P)$:
+
+$
+  bold(G) = mat(
+    delim: "[",
+    bold(I)_K;
+    bold(P)
+  ) = mat(
+    delim: "[",
+    1, 0, dots.h, 0;
+    0, 1, dots.h, 0;
+    dots.v, dots.v, dots.down, dots.v;
+    0, 0, dots.h, 1;
+    P_(K, 0), P_(K, 1), dots.h, P_(K, K - 1);
+    P_(K + 1, 0), P_(K + 1, 1), dots.h, P_(K + 1, K - 1);
+    dots.v, dots.v, dots.down, dots.v;
+    P_(N - 1, 0), P_(N - 1, 1), dots.h, P_(N - 1, K - 1)
+  )
+$
+
+For repair `Symbol ID` $r$ ($K <= r < N$) and source `Symbol ID` $c$ ($0 <= c < K$), the parity coefficient $P_(r, c)$ is:
+
+$ P_(r, c) = (K xor c) dot (r xor c)^(-1) $
+
+Note that:
+- $P_(r, c)$ always uses the configured super parameter $K$ rather than `K_EFF`.
+- Because $0 <= c < K <= r < N$, both $r xor c != 0$ and $K xor c != 0$ always hold, and every square submatrix of $bold(P)$ is nonsingular (MDS property).
+- For the first repair row $r = K$, $P_(K, c) = 1$ for all $0 <= c < K$, reducing the first repair symbol to a pure bitwise XOR across the source symbols.
+
+Given the $K times W$ source block matrix $bold(S)$ (rows $bold(s)_0, ..., bold(s)_(#raw("K_EFF") - 1)$ followed by $K - #raw("K_EFF")$ zero rows), the encoded block satisfies:
+
+$
+  mat(
+    delim: "[",
+    bold(S);
+    bold(R)
+  ) = bold(G) dot bold(S)
+$
+
+Because shortened rows $#raw("K_EFF") <= c < K$ are zero, each repair symbol $bold(r)_r$ ($K <= r < N$) of length $W$ is computed as:
+
+$ bold(r)_r = sum_(c = 0)^(#raw("K_EFF") - 1) P_(r, c) dot bold(s)_c $
+
+where summation is byte-wise XOR ($xor$) over $"GF"(2^8)$.
+
+=== Decoding Matrix
+Suppose a block has effective source count $#raw("K_EFF")$ (learned from `REPAIR_SYMBOL`), and among $\{0, ..., #raw("K_EFF") - 1\}$ the receiver is missing $m >= 1$ source symbols at indices $u_0 < u_1 < dots.h < u_(m - 1)$ while having received the remaining $q = #raw("K_EFF") - m$ source symbols at indices $v_0 < v_1 < dots.h < v_(q - 1)$.
+
+Recovery proceeds once at least $m$ distinct repair symbols for the block have arrived:
+1. Select any $m$ received repair symbols with `Symbol ID`s $r_0 < r_1 < dots.h < r_(m - 1)$ ($K <= r_i < N$).
+2. Let $W$ be the minimum payload length across received repair symbols of the block. Any trailing `0x00` wire padding beyond $W$ on longer repair payloads is stripped, and each received source symbol is implicitly right-padded with `0x00` to length $W$.
+3. Partition the selected rows of $bold(P)$ into the $m times m$ missing-column submatrix $bold(A)$ and the $m times q$ present-column submatrix $bold(B)$ (empty when $q = 0$):
+
+$
+  bold(A) = mat(
+    delim: "[",
+    P_(r_0, u_0), dots.h, P_(r_0, u_(m - 1));
+    dots.v, dots.down, dots.v;
+    P_(r_(m - 1), u_0), dots.h, P_(r_(m - 1), u_(m - 1))
+  ), quad
+  bold(B) = mat(
+    delim: "[",
+    P_(r_0, v_0), dots.h, P_(r_0, v_(q - 1));
+    dots.v, dots.down, dots.v;
+    P_(r_(m - 1), v_0), dots.h, P_(r_(m - 1), v_(q - 1))
+  )
+$
+
+Let $bold(S)_M$ ($m times W$), $bold(S)_V$ ($q times W$), and $bold(R)_M$ ($m times W$) denote the missing source rows, received source rows, and selected repair rows respectively. Because shortened source rows $c >= #raw("K_EFF")$ are zero:
+
+$ bold(R)_M = bold(A) dot bold(S)_M xor bold(B) dot bold(S)_V $
+
+By the Cauchy MDS property, $bold(A)$ is always invertible over $"GF"(2^8)$ (e.g., via Gauss-Jordan elimination). Canceling the known-source projection and multiplying by $bold(A)^(-1)$ recovers the missing source symbols:
+
+$ bold(S)_M = bold(A)^(-1) dot (bold(R)_M xor bold(B) dot bold(S)_V) $
+
+Equivalently, folding $bold(A)^(-1)$ and $bold(A)^(-1) dot bold(B)$ into a combined $m times (m + q)$ decoding matrix $bold(D)$ reconstructs all $m$ missing source symbols in a single pass:
+
+$
+  bold(D) = mat(
+    delim: "[",
+    bold(A)^(-1), bold(A)^(-1) dot bold(B)
+  ), quad
+  bold(S)_M = bold(D) dot mat(
+    delim: "[",
+    bold(R)_M;
+    bold(S)_V
+  )
+$
+
+Each reconstructed $W$-byte row $bold(s)_(u_i)$ of $bold(S)_M$ is parsed as plaintext QUIC frames; because protected `STREAM` and `DATAGRAM` frames carry explicit lengths (`LEN = 1`), any trailing `0x00` alignment bytes are parsed as QUIC `PADDING` frames.
