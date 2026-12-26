@@ -254,6 +254,10 @@ impl<C: QuicConnection> SQServerConn<C> {
         send: &mut C::SendStream,
     ) -> SResult<()> {
         match fec_opcode {
+            ExtOpcodeFec::GetFECStats => {
+                let stats = self.inner.get_fec_stats().ok_or(SQExtError::NotAvailable);
+                stats.encode(send).await?;
+            }
             ExtOpcodeFec::Advertise(req) => {
                 if !self.inner.conn.supports_fec() {
                     Err::<FECParameter, SQExtError>(SQExtError::NotAvailable)

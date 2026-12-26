@@ -127,6 +127,15 @@ async fn sunnyquic_user_api_get_stats_and_kill_user_conns() {
     let admin = client_at(STATS_SERVER_ADDR, "admin", "admin-pass");
     let bob = client_at(STATS_SERVER_ADDR, "bob", "bob-pass");
     let bob_conn = bob.get_conn().await.expect("bob should connect");
+    let fec_stats = tokio::time::timeout(
+        Duration::from_secs(2),
+        shadowquic::squic::outbound::get_peer_fec_stats(&bob_conn),
+    )
+    .await
+    .expect("FEC stats request timed out")
+    .unwrap();
+    assert_eq!(fec_stats, Err(SQExtError::NotAvailable));
+
     let _tcp_stream = connect_tcp(
         &bob_conn,
         SocksAddr::from_domain("example.com".to_owned(), 80),

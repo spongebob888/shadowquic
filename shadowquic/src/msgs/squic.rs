@@ -68,6 +68,8 @@ pub enum ExtOpcodeConn {
 pub enum ExtOpcodeFec {
     /// Advertise client TX/RX FEC parameters
     Advertise(FECParameter) = 0x0,
+    /// Get per-connection FEC counters from the server's perspective
+    GetFECStats = 0x1,
 }
 
 pub const FEC_PARAMETER_VERSION: u8 = 0x1;
@@ -123,7 +125,7 @@ impl FECParameter {
         Ok(())
     }
 }
-#[derive(PartialEq, SEncode, SDecode, Clone)]
+#[derive(PartialEq, SEncode, SDecode, Clone, Debug)]
 #[cfg_attr(feature = "restful-api", derive(serde::Serialize))]
 #[size_tag] // size tag allow future compatibility by prefixing a size field before the content, so that decoder can skip unknown opcode content based on the size field.
 pub struct ConnStats {
@@ -132,6 +134,12 @@ pub struct ConnStats {
     /// In unit of milliseconds
     pub rtt: f64,
     pub current_mtu: u16,
+}
+
+#[derive(PartialEq, Eq, SEncode, SDecode, Clone, Copy, Debug, Default)]
+#[cfg_attr(feature = "restful-api", derive(serde::Serialize))]
+#[size_tag]
+pub struct FECStats {
     pub rx_source_symbols: u64,
     pub rx_recovered_symbols: u64,
     pub rx_repair_symbols: u64,
@@ -216,6 +224,71 @@ async fn test_macro_expand_req() {
         AssociatOverStream = TEST_CONST,
         Authenticate,
     }
+}
+
+#[tokio::test]
+async fn conn_stats_wire_format_accepts_legacy_payload() {
+    let stats = ConnStats {
+        lost_packets: 1,
+        sent_packets: 2,
+        rtt: 3.5,
+        current_mtu: 1200,
+    };
+    let mut expected = vec![0, 0, 0, 0, 0x1a];
+    expected.extend_from_slice(&1u64.to_be_bytes());
+    expected.extend_from_slice(&2u64.to_be_bytes());
+    expected.extend_from_slice(&3.5f64.to_be_bytes());
+    expected.extend_from_slice(&1200u16.to_be_bytes());
+
+    let mut response = Vec::new();
+    Ok::<_, SQExtError>(stats.clone())
+        .encode(&mut response)
+        .await
+        .unwrap();
+    assert_eq!(response, expected);
+
+    let mut legacy = expected.clone();
+    legacy[4] = 0x42;
+    legacy.extend_from_slice(&[0xaa; 40]);
+    for packet in [expected, legacy] {
+        let mut bytes = packet.as_slice();
+        let decoded = Result::<ConnStats, SQExtError>::decode(&mut bytes)
+            .await
+            .unwrap();
+        assert_eq!(decoded, Ok(stats.clone()));
+        assert!(bytes.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn fec_stats_wire_format() {
+    let req = SQReq::SQExtension(SQExtOpcode::Fec(ExtOpcodeFec::GetFECStats));
+    let mut encoded = Vec::new();
+    req.encode(&mut encoded).await.unwrap();
+    assert_eq!(encoded, [0xff, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x01]);
+    assert!(SQReq::decode(&mut encoded.as_slice()).await.unwrap() == req);
+
+    let stats = FECStats {
+        rx_source_symbols: 1,
+        rx_recovered_symbols: 2,
+        rx_repair_symbols: 3,
+        tx_source_symbols: 4,
+        tx_repair_symbols: 5,
+    };
+    let mut expected = vec![0, 0, 0, 0, 0x28];
+    for counter in 1u64..=5 {
+        expected.extend_from_slice(&counter.to_be_bytes());
+    }
+    let mut response = Vec::new();
+    Ok::<_, SQExtError>(stats)
+        .encode(&mut response)
+        .await
+        .unwrap();
+    assert_eq!(response, expected);
+    let decoded = Result::<FECStats, SQExtError>::decode(&mut expected.as_slice())
+        .await
+        .unwrap();
+    assert_eq!(decoded, Ok(stats));
 }
 
 #[tokio::test]

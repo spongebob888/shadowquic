@@ -31,7 +31,9 @@ use crate::{
     msgs::{
         SDecode, SEncode,
         socks5::SocksAddr,
-        squic::{ConnStats, SQPacketDatagramHeader, SQReq, SQUdpControlHeader, SunnyCredential},
+        squic::{
+            ConnStats, FECStats, SQPacketDatagramHeader, SQReq, SQUdpControlHeader, SunnyCredential,
+        },
     },
     quic::QuicConnection,
 };
@@ -100,6 +102,8 @@ impl<T: QuicConnection> Deref for SQConnInner<T> {
 pub struct SQConnStats {
     pub uplink: ConnStats,
     pub downlink: ConnStats,
+    pub fec_local: Option<FECStats>,
+    pub fec_remote: Option<FECStats>,
     pub time: Instant,
     pub birth_time: Instant,
 }

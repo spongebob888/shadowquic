@@ -5,8 +5,9 @@ use shadowquic::config::{
     AuthUser, CongestionControl, JlsUpstream, ShadowQuicClientCfg, ShadowQuicServerCfg,
     default_initial_mtu,
 };
+use shadowquic::msgs::squic::FECStats;
 use shadowquic::shadowquic::{inbound::ShadowQuicServer, outbound::ShadowQuicClient};
-use shadowquic::squic::outbound::get_peer_conn_stats;
+use shadowquic::squic::outbound::{get_peer_conn_stats, get_peer_fec_stats};
 
 use tracing::Level;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -90,19 +91,18 @@ async fn main() {
 
     let stats = inner_res.unwrap();
     println!(
-        "Retrieved Peer ConnStats: lost_packets={}, sent_packets={}, rtt={}ms, current_mtu={}, rx_source_symbols={}, rx_recovered_symbols={}, rx_repair_symbols={}, tx_source_symbols={}, tx_repair_symbols={}",
-        stats.lost_packets,
-        stats.sent_packets,
-        stats.rtt,
-        stats.current_mtu,
-        stats.rx_source_symbols,
-        stats.rx_recovered_symbols,
-        stats.rx_repair_symbols,
-        stats.tx_source_symbols,
-        stats.tx_repair_symbols
+        "Retrieved Peer ConnStats: lost_packets={}, sent_packets={}, rtt={}ms, current_mtu={}",
+        stats.lost_packets, stats.sent_packets, stats.rtt, stats.current_mtu
     );
 
     // We should expect reasonable stats values
     assert!(stats.current_mtu > 0, "MTU should be greater than 0");
     assert!(stats.rtt >= 0.0, "RTT should be non-negative");
+
+    let fec_stats = tokio::time::timeout(Duration::from_secs(3), get_peer_fec_stats(&conn))
+        .await
+        .expect("FEC stats request timed out")
+        .unwrap()
+        .unwrap();
+    assert_eq!(fec_stats, FECStats::default());
 }

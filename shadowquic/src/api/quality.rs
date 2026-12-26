@@ -2,7 +2,7 @@ use serde::Serialize;
 use tokio::sync::Mutex;
 
 use crate::{
-    msgs::squic::ConnStats,
+    msgs::squic::{ConnStats, FECStats},
     quic::QuicConnection,
     squic::{SQConnStats, outbound::SQClientConn},
 };
@@ -72,6 +72,8 @@ pub(super) struct ConnQuality {
 pub(super) struct ConnSample {
     uplink: ConnStats,
     downlink: ConnStats,
+    fec_local: Option<FECStats>,
+    fec_remote: Option<FECStats>,
     sample_age_ms: u64,
     duration_ms: u64,
 }
@@ -82,6 +84,8 @@ impl From<SQConnStats> for ConnSample {
         Self {
             uplink: stats.uplink,
             downlink: stats.downlink,
+            fec_local: stats.fec_local,
+            fec_remote: stats.fec_remote,
             sample_age_ms: millis(now.saturating_duration_since(stats.time)),
             duration_ms: millis(now.saturating_duration_since(stats.birth_time)),
         }

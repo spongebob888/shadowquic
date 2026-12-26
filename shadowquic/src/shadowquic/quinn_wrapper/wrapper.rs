@@ -45,7 +45,7 @@ use crate::{
         normalize_cipher_suite_preference,
     },
     error::SResult,
-    msgs::squic::{ConnStats, SQExtError},
+    msgs::squic::{ConnStats, FECStats, SQExtError},
     quic::{
         AuthedConn, MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection,
         QuicErrorRepr::{self, QuicEndpointClosed},
@@ -157,11 +157,16 @@ impl QuicConnection for Connection {
             sent_packets: stats.path.sent_packets,
             rtt: self.rtt().as_secs_f64() * 1000.0,
             current_mtu: stats.path.current_mtu,
-            rx_source_symbols: stats.fec.sources_rx,
-            rx_recovered_symbols: stats.fec.recovered,
-            rx_repair_symbols: stats.fec.repairs_rx,
-            tx_source_symbols: stats.fec.sources_tx,
-            tx_repair_symbols: stats.fec.repairs_tx,
+        })
+    }
+    fn get_fec_stats(&self) -> Option<FECStats> {
+        let stats = self.stats().fec;
+        Some(FECStats {
+            rx_source_symbols: stats.sources_rx,
+            rx_recovered_symbols: stats.recovered,
+            rx_repair_symbols: stats.repairs_rx,
+            tx_source_symbols: stats.sources_tx,
+            tx_repair_symbols: stats.repairs_tx,
         })
     }
     fn supports_fec(&self) -> bool {

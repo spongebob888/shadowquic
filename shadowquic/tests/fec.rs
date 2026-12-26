@@ -23,7 +23,7 @@ use shadowquic::{
         squic::{FEC_PARAMETER_VERSION, FECParameter, SQExtError},
     },
     shadowquic::{inbound::ShadowQuicServer, outbound::ShadowQuicClient},
-    squic::outbound::{advertise_fec, associate_udp, negotiate_fec},
+    squic::outbound::{advertise_fec, associate_udp, get_peer_fec_stats, negotiate_fec},
 };
 use tokio::net::UdpSocket;
 
@@ -378,6 +378,31 @@ async fn negotiated_fec_recovers_lost_udp_datagrams_in_both_directions() {
         fec_stats.recovered >= 1,
         "expected client RX FEC recovery of dropped server->client packet, got {fec_stats:?}"
     );
+
+    let server_stats = tokio::time::timeout(Duration::from_secs(3), get_peer_fec_stats(&conn))
+        .await
+        .expect("FEC stats request timed out")
+        .unwrap()
+        .unwrap();
+    assert!(server_stats.rx_recovered_symbols >= 1, "{server_stats:?}");
+    assert!(server_stats.rx_repair_symbols >= 1, "{server_stats:?}");
+    assert!(server_stats.rx_source_symbols >= 1, "{server_stats:?}");
+    assert!(server_stats.tx_source_symbols >= 1, "{server_stats:?}");
+    assert!(server_stats.tx_repair_symbols >= 1, "{server_stats:?}");
+
+    #[cfg(feature = "restful-api")]
+    {
+        use shadowquic::api::SQStatsTrait;
+
+        // The raw connection used by this test bypasses the outbound's connection cache.
+        *sq_client.quic_conn.lock().await = Some(conn.clone());
+        sq_client.refresh_sq_stats().await;
+        let sample = sq_client.get_sq_stats().await.expect("connection sample");
+        let local = sample.fec_local.expect("local FEC counters");
+        let remote = sample.fec_remote.expect("peer FEC counters");
+        assert!(local.tx_source_symbols >= fec_stats.sources_tx);
+        assert!(remote.rx_recovered_symbols >= server_stats.rx_recovered_symbols);
+    }
 }
 
 #[tokio::test]

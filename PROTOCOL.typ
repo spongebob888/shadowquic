@@ -348,7 +348,7 @@ Here is the list of supported subcommands
   [1],
 )
 
-The response can be expressed by RUST data struct,```rust Result<ConnStats, ExtError>```:
+The response can be expressed by RUST data struct,```rust Result<ConnStats, SQExtError>```:
 ```rust
 pub struct ConnStats {
     /// The length of the this data, 8+8+8+2+8*5=66
@@ -391,7 +391,7 @@ Here is the serialized bytes stream of response ```rust Ok(ConnStats)```
   (1fr, 1fr, 1fr, 1fr, 1fr, 1fr),
   header-rows: (0, 2),
   [*`Ok(0x0)`*],
-  [*`len(0x42)`*],
+  [*`len(0x1a)`*],
   [*`lost_packets`*],
   [*`sent_packets`*],
   [*`rtt`*],
@@ -402,18 +402,6 @@ Here is the serialized bytes stream of response ```rust Ok(ConnStats)```
   [8],
   [8],
   [2],
-  [*`rx_​source_​symbols`*],
-  [*`rx_​recovered_​symbols`*],
-  [*`rx_​repair_​symbols`*],
-  [*`tx_​source_​symbols`*],
-  [*`tx_​repair_​symbols`*],
-  [],
-  [8],
-  [8],
-  [8],
-  [8],
-  [8],
-  [],
 )
 === `User` Subcommand
 `User` subcommand is used for runtime user management and per-user
@@ -740,6 +728,39 @@ During the life of one connection, it is NOT allowed to change `FECParameter`. A
 to turn it off.
 
 If the peer receives FEC protected packet before enabled, it should be tolerated without terminating the connection.
+
+=== FEC Statistics
+FEC statistics of server can be obtained by GetFECStats api. it is defined as 
+ #protocol-table(
+  (1fr, 1fr, 1fr),
+  [*`CMD(0xff)`*],
+  [*`FEC(0x3)`*],
+  [*`GetFECStats(0x1)`*],
+  [1],
+  [8],
+  [1]
+)
+Reponse is given by ```rust Result<FECStats, SQExtError>```
+
+#protocol-table(
+  (1fr, 1fr, 1fr, 1fr),
+  header-rows: (0, 2),
+  [*`Ok(0x0)`*],
+  [*`len(0x28)`*],
+  [*`rx_source_symbols`*],
+  [*`rx_recovered_symbols`*],
+  [1],
+  [4],
+  [8],
+  [8],
+  [*`rx_repair_symbols`*],
+  [*`tx_source_symbols`*],
+  [*`tx_​repair_symbols`*],
+  [],
+  [8],
+  [8],
+  [8],
+)
 
 == Adaptive Redundancy(TO BE DONE)
 Sender can use shortening and puncture to change redundancy adaptively.

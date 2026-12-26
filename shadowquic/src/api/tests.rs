@@ -58,16 +58,19 @@ impl SQStatsTrait for FixtureOutbound {
             sent_packets: self.calls.load(Ordering::Relaxed) as u64,
             rtt: 1.5,
             current_mtu: 1280,
-            rx_source_symbols: 0,
-            rx_recovered_symbols: 0,
-            rx_repair_symbols: 0,
-            tx_source_symbols: 0,
-            tx_repair_symbols: 0,
         };
         let sampled_at = Instant::now();
         Some(crate::squic::SQConnStats {
             uplink: stats.clone(),
             downlink: stats,
+            fec_local: Some(crate::msgs::squic::FECStats {
+                rx_source_symbols: 11,
+                rx_recovered_symbols: 2,
+                rx_repair_symbols: 3,
+                tx_source_symbols: 13,
+                tx_repair_symbols: 4,
+            }),
+            fec_remote: None,
             time: sampled_at,
             birth_time: sampled_at - Duration::from_secs(60),
         })
@@ -603,12 +606,24 @@ async fn probes_preserve_http_target_cache_results_and_release_connections() {
         api.get_outbounds().await["outbounds"][0]["quality"]["probe"],
         result
     );
-    let quality = api.get_outbounds().await;
+    let (status, quality) = call(addr, "GET", "/api/v1/outbounds", "").await;
+    assert_eq!(status, 200);
     let sample = &quality["outbounds"][0]["quality"]["sq_conn_stats"];
     // One probe dispatch plus one sample refresh taken after its round trip.
     assert_eq!(sample["uplink"]["sent_packets"], 2);
     assert_eq!(sample["uplink"]["rtt"], 1.5);
     assert_eq!(sample["downlink"]["current_mtu"], 1280);
+    assert_eq!(
+        sample["fec_local"],
+        json!({
+            "rx_source_symbols": 11,
+            "rx_recovered_symbols": 2,
+            "rx_repair_symbols": 3,
+            "tx_source_symbols": 13,
+            "tx_repair_symbols": 4,
+        })
+    );
+    assert_eq!(sample.get("fec_remote"), Some(&Value::Null));
     // Connection lifetime is measured from birth, independently of sample freshness.
     assert_eq!(
         sample["duration_ms"].as_u64().unwrap(),

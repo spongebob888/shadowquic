@@ -7,7 +7,7 @@ use std::{
 use crate::{
     Stoppable,
     error::{SError, SResult},
-    msgs::squic::{ConnStats, SQExtError},
+    msgs::squic::{ConnStats, FECStats, SQExtError},
     utils::socket_opt::SocketFactory,
 };
 use async_trait::async_trait;
@@ -97,6 +97,10 @@ pub trait QuicConnection: Send + Sync + Clone + 'static {
     fn remote_address(&self) -> SocketAddr;
     fn peer_id(&self) -> u64;
     fn get_conn_stats(&self) -> Option<ConnStats> {
+        None
+    }
+    /// Return local FEC counters, or `None` if the backend doesn't expose them.
+    fn get_fec_stats(&self) -> Option<FECStats> {
         None
     }
     fn supports_fec(&self) -> bool {

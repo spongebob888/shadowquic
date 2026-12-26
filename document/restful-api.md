@@ -457,8 +457,9 @@ may differ slightly as I/O progresses.
 ## Outbound quality and probes
 
 Each outbound has a `quality` object with nullable `sq_conn_stats` and `probe`
-fields. QUIC samples contain `uplink`, `downlink`, `sample_age_ms`, and `duration_ms`.
-`duration_ms` is the SQ connection's lifetime in milliseconds, measured from its
+fields. QUIC samples contain `uplink`, `downlink`, `fec_local`, `fec_remote`,
+`sample_age_ms`, and `duration_ms`. `duration_ms` is the SQ connection's lifetime
+in milliseconds, measured from its
 birth time to the API snapshot using a monotonic clock. `sample_age_ms` measures
 time since the cached statistics were sampled. Connection lifetime continues
 increasing between samples and starts over when a new SQ connection is created.
@@ -466,6 +467,13 @@ Each direction exposes `lost_packets`, `sent_packets`, `rtt` in milliseconds,
 and `current_mtu` in bytes. Samples are absent for unsupported, disconnected,
 and unsampled connections. Listing quality does not establish a connection or
 request fresh statistics.
+
+`fec_local` contains FEC counters from the outbound client's perspective;
+`fec_remote` contains counters from its peer's perspective. Each object has
+`rx_source_symbols`, `rx_recovered_symbols`, `rx_repair_symbols`,
+`tx_source_symbols`, and `tx_repair_symbols`. Available counters are zero when
+FEC is disabled. Either field is `null` if its counters are unavailable, for
+example on SunnyQUIC or when an older peer cannot answer the FEC query.
 
 Probes accept absolute `http://` URLs without credentials; HTTPS is unsupported
 in this version. `timeout_ms` defaults to 10000 and must be between 1 and 60000.

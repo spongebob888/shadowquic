@@ -13,8 +13,8 @@ use tracing::{error, info, trace, warn};
 use crate::config::{AuthUser, FecCfg};
 use crate::error::SResult;
 use crate::msgs::squic::{
-    ConnStats, ExtOpcodeConn, ExtOpcodeFec, ExtOpcodeUser, FECParameter, SQExtError, SQExtOpcode,
-    UserStats,
+    ConnStats, ExtOpcodeConn, ExtOpcodeFec, ExtOpcodeUser, FECParameter, FECStats, SQExtError,
+    SQExtOpcode, UserStats,
 };
 use crate::{
     ProxyRequest,
@@ -164,6 +164,19 @@ pub async fn get_peer_conn_stats<C: QuicConnection>(
     let req = SQReq::SQExtension(SQExtOpcode::Conn(ExtOpcodeConn::GetConnStats));
     req.encode(&mut send).await?;
     let response = Result::<ConnStats, SQExtError>::decode(&mut recv).await?;
+    Ok(response)
+}
+
+/// Query the peer's per-connection FEC counters from its perspective, without negotiating FEC.
+/// A backend without FEC counters returns `SQExtError::NotAvailable`; an older peer
+/// that doesn't recognize the opcode may close the stream without a response.
+pub async fn get_peer_fec_stats<C: QuicConnection>(
+    sq_conn: &SQConn<C>,
+) -> SResult<Result<FECStats, SQExtError>> {
+    let (mut send, mut recv, _id) = sq_conn.open_bi().await?;
+    let req = SQReq::SQExtension(SQExtOpcode::Fec(ExtOpcodeFec::GetFECStats));
+    req.encode(&mut send).await?;
+    let response = Result::<FECStats, SQExtError>::decode(&mut recv).await?;
     Ok(response)
 }
 
@@ -399,9 +412,22 @@ pub(crate) async fn print_stats<C: QuicConnection>(
     *sq_conn.stats.lock().await = Some(SQConnStats {
         uplink,
         downlink,
+        fec_local: sq_conn.get_fec_stats(),
+        fec_remote: None,
         time: Instant::now(),
         birth_time: sq_conn.birth_time,
     });
+
+    // Keep the base sample even if an older peer ignores the optional query or a probe times out.
+    #[cfg(feature = "restful-api")]
+    if sq_conn.supports_fec()
+        && let Ok(Ok(Ok(fec_remote))) =
+            tokio::time::timeout(Duration::from_secs(1), get_peer_fec_stats(sq_conn)).await
+        && let Some(stats) = sq_conn.stats.lock().await.as_mut()
+    {
+        stats.fec_remote = Some(fec_remote);
+    }
+
     Ok(())
 }
 
@@ -410,11 +436,6 @@ fn log_conn_stats(stats: &ConnStats, direction: &'static str) {
         packet_loss_rate=%format!("{:.2}%", stats.lost_packets as f32 / (stats.sent_packets + 1) as f32 * 100.0),
         rtt = %format!("{:.1}ms", stats.rtt),
         mtu = stats.current_mtu,
-        tx_source_symbols = stats.tx_source_symbols,
-        tx_repair_symbols = stats.tx_repair_symbols,
-        rx_source_symbols = stats.rx_source_symbols,
-        rx_repair_symbols = stats.rx_repair_symbols,
-        rx_recovered_symbols = stats.rx_recovered_symbols,
         "{} connection stats",
         direction
     );
