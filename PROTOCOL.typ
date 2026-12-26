@@ -613,7 +613,7 @@ We build our own FEC extension for some reasons:
 - zheng's extension negotiate FEC in transport parameters. We don't want to expose out intention of to observers.
   The FEC negotiation is performed by shadowquic extension opcode in application level.
 - We only support Reed-Solomon code.
-- We simplified the FEC frame to decrease MTU overhead to 8 bytes.
+- We simplified the FEC frame to decrease MTU overhead to 7 bytes.
 
 We extend three QUIC frams:
 - `SRC_SYMBOL_ID` frame: carrying the symbol id and block it. It is appended in the tail of a QUIC packet and MUST be the last frame of packet except padding.
@@ -639,15 +639,15 @@ Supper parameters are predetermined and shared by both peer including:
 SRC_SYMBOL_ID Frame {
   Type (i) = 0x3f01,
   Symbol ID (1),
-  Block ID (5),
+  Block ID (4),
 }
 
 ```
-It has a fixed size of 8 Byte indicating an 8 byte overhead on MTU size. `Block ID` can be wrapped back if exceeding the max value. Only zero padding is allowed
-after SRC_SYMBOL_ID within a packet.
+It has a fixed size of 7 Byte indicating a 7 byte overhead on MTU size. `Block ID` can be wrapped back if exceeding the max value. Only zero padding is allowed
+after `SRC_SYMBOL_ID` within a packet. 
 
-If, we can't collect enough number of packets for encoding, send only K_EFF source symbols and regarding remaining K_EFF,K_EFF+1, K-1, as conceptionally zero.
-Also, only sending R_EFF number of REPAIR_SYMBOL frame.
+If, we can't collect enough number of packets for encoding, send only `K_EFF` source symbols and regarding remaining `K_EFF`,`K_EFF`+1,..., $K$-1, as conceptionally zero.
+Also, only sending `R_EFF` number of `REPAIR_SYMBOL` frame.
 
     $ #raw("R_EFF")  = max(1, ceil(#raw("K_EFF") dot (N-K)/K )) $
 
@@ -659,7 +659,7 @@ REPAIR_SYMBOL Frame {
   Type (i) = 0x3d,
   K_EFF (1),
   Symbol ID (1),
-  Block ID (5),
+  Block ID (4),
   Payload,
 }
 ```
@@ -669,7 +669,12 @@ The `K_EFF` is the effective number of symbols. The remaining symbols from `K_EF
 NEVER retransmit a `REPAIR_SYMBOL` and for simplicity, `REPAIR_SYMBOL` always occupys one packet.
 Trailing zero doesn't affect decoding so zero padding is allowed for `REPAIR_SYMBOL` packet. 
 
-`REPAIR_SYMBOL` may exceed MTU size due to Packet Number Length change or MTU change within a block. In such a case it should be discarded.
+
+`REPAIR_SYMBOL` may exceed MTU size due to Packet Number length change or MTU change within a block. In such a case it should be discarded.
+
+Since Packet Number length may fluctuate like 1,2,1,2,..., it is highly recommended to reserve one extra byte if PN len is 1 byte in source symbol packet, 
+see #link("https://www.rfc-editor.org/info/rfc9000/#section-a.2")[RFC9000 Appendix A.2]. Making PN len nondecreasing is also a solution.
+
 
 == `REPAIR_ACK`
 `REPAIR_ACK` frame is used for ACK a recovered block. For RS decoding, recovering logic always recovers the whole block.
@@ -677,7 +682,7 @@ The `REPAIR_ACK` notify the sender this.
 ```
 REPAIR_ACK Frame {
   Type (i) = 0x3f02,
-  Block ID (5),
+  Block ID (4),
 }
 ```
 
@@ -695,12 +700,14 @@ REPAIR_ACK Frame {
   [1],
   [8],
   [1],
-  [18],
+  [19],
 )
 ```rust
 pub struct FECParameter {
-    /// The length of the this data, 14
+    /// The length of the this data, 15
     pub len: u32,
+    /// 0x1 for now
+    pub version: u8,
     pub tx_n: u8,
     pub tx_k: u8,
     pub tx_adaptive: u8,
@@ -843,3 +850,30 @@ $
 $
 
 Each reconstructed $W$-byte row $bold(s)_(u_i)$ of $bold(S)_M$ is parsed as plaintext QUIC frames; because protected `STREAM` and `DATAGRAM` frames carry explicit lengths (`LEN = 1`), any trailing `0x00` alignment bytes are parsed as QUIC `PADDING` frames.
+
+== Block ID reconstruction
+Wire frames (`SRC_SYMBOL_ID`, `REPAIR_SYMBOL`, and `REPAIR_ACK`) carry only the low 32 bits of the monotonically increasing 64-bit block sequence number (starting from `0`), so `Block ID` may wrap around modulo $2^(32)$.
+
+Analogous to QUIC packet number decoding (#link("https://www.rfc-editor.org/info/rfc9000/#section-a.3")[RFC9000 Appendix A.3]), the receiver initializes `largest_id_ever_seen` to `0`,
+ reconstructs each incoming `block_id` into the closest 64-bit value within $(#raw("largest_id_ever_seen") - 2^(31), #raw("largest_id_ever_seen") + 2^(31)]$, 
+ and updates `largest_id_ever_seen = max(largest_id_ever_seen, full_block_id)`:
+
+```rust
+fn reconstruct_block_id(block_id: u32, largest_id_ever_seen: u64) -> u64 {
+    const WIN: u64 = 1 << 32;
+    const HALF_WIN: u64 = WIN / 2;
+    const MASK: u64 = WIN - 1;
+
+    let candidate = (largest_id_ever_seen & !MASK) | u64::from(block_id);
+    if largest_id_ever_seen >= HALF_WIN
+        && candidate <= largest_id_ever_seen - HALF_WIN
+        && candidate <= u64::MAX - WIN
+    {
+        candidate + WIN
+    } else if candidate > largest_id_ever_seen.saturating_add(HALF_WIN) && candidate >= WIN {
+        candidate - WIN
+    } else {
+        candidate
+    }
+}
+```
