@@ -236,6 +236,7 @@ impl ShadowQuicServer {
         incom: C,
         req_sender: Sender<ProxyRequest>,
         user_manager: Arc<dyn UserManager>,
+        fec_cfg: Option<crate::config::FecCfg>,
     ) -> Result<(), SError> {
         let user = incom
             .authed_user()
@@ -244,6 +245,8 @@ impl ShadowQuicServer {
             inner: SQConn::new(incom, SetOnce::new_with(Some(Ok(user.clone())))),
             users: Arc::new(Default::default()),
             user_manager: Some(user_manager),
+            fec_cfg,
+            fec_negotiated: Default::default(),
         };
         let span = tracing::Span::current();
         span.record(
@@ -296,6 +299,7 @@ impl Inbound for ShadowQuicServer {
                 match QuicServer::accept(&endpoint).await {
                     Ok(conn) => {
                         let request_sender = request_sender.clone();
+                        let fec_cfg = user_manager.config.read().await.fec.clone();
                         let user_manager = user_manager.clone();
                         let span = tracing::info_span!("inbound",
                             tag = %tag,
@@ -305,7 +309,7 @@ impl Inbound for ShadowQuicServer {
                         );
                         tokio::spawn(
                             async move {
-                                Self::handle_incoming(conn, request_sender, user_manager)
+                                Self::handle_incoming(conn, request_sender, user_manager, fec_cfg)
                                     .await
                                     .map_err(|x| error!(event = "proxy:connection_failed", "{}", x))
                             }

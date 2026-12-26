@@ -90,8 +90,16 @@ async fn main() {
 
     let stats = inner_res.unwrap();
     println!(
-        "Retrieved Peer ConnStats: lost_packets={}, sent_packets={}, rtt={}ms, current_mtu={}",
-        stats.lost_packets, stats.sent_packets, stats.rtt, stats.current_mtu
+        "Retrieved Peer ConnStats: lost_packets={}, sent_packets={}, rtt={}ms, current_mtu={}, rx_source_symbols={}, rx_recovered_symbols={}, rx_repair_symbols={}, tx_source_symbols={}, tx_repair_symbols={}",
+        stats.lost_packets,
+        stats.sent_packets,
+        stats.rtt,
+        stats.current_mtu,
+        stats.rx_source_symbols,
+        stats.rx_recovered_symbols,
+        stats.rx_repair_symbols,
+        stats.tx_source_symbols,
+        stats.tx_repair_symbols
     );
 
     // We should expect reasonable stats values

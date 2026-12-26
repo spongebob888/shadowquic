@@ -78,10 +78,11 @@ impl ShadowQuicClient {
             .get_or_try_init(|| self.init_endpoint())
             .await?
             .clone();
-        let conn = end.connect(addr, &self.config.server_name).await?;
+        let quic_conn = end.connect(addr, &self.config.server_name).await?;
+        let is_1rtt_ready = quic_conn.is_jls() == Some(true);
 
         let conn = SQConn::new(
-            conn,
+            quic_conn,
             SetOnce::new_with(Some(Ok(self.config.username.clone()))),
         );
 
@@ -99,6 +100,34 @@ impl ShadowQuicClient {
             }
             .in_current_span(),
         );
+        if let Some(fec) = self
+            .config
+            .fec
+            .as_ref()
+            .filter(|f| f.needs_client_negotiation())
+        {
+            if is_1rtt_ready {
+                outbound::apply_client_fec_negotiation(&conn, fec).await?;
+            } else {
+                let conn_fec = conn.clone();
+                let fec_clone = fec.clone();
+                task.spawn(
+                    async move {
+                        if let Err(error) =
+                            outbound::apply_client_fec_negotiation(&conn_fec, &fec_clone).await
+                        {
+                            tracing::warn!(
+                                event = "fec:negotiation_failed",
+                                %error,
+                                "background 0-RTT FEC negotiation failed"
+                            );
+                        }
+                        Ok(())
+                    }
+                    .in_current_span(),
+                );
+            }
+        }
         let port_hopping = &self.config.port_hopping;
         let _conn_clone = conn.clone();
         if port_hopping.enable {

@@ -1,24 +1,27 @@
 use bytes::Bytes;
-use std::{collections::HashMap, pin::Pin, sync::Arc};
+use std::{collections::HashMap, pin::Pin, sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     select,
-    sync::mpsc::{Sender, channel},
+    sync::{
+        Mutex,
+        mpsc::{Sender, channel},
+    },
 };
-use tracing::{Instrument, info, info_span, trace};
+use tracing::{Instrument, debug, info, info_span, trace};
 
 use crate::{
     AnyUdpRecv, AnyUdpSend, ProxyRequest, StatsContext, Stoppable, TcpSession, TcpTrait,
     UdpSession, UserContext,
-    config::AuthUser,
+    config::{AuthUser, FecCfg},
     error::{SError, SResult},
     msgs::{
         SEncode,
         socks5::SocksAddr,
         squic::{
-            ExtOpcodeConn, ExtOpcodeUser, SQ_REQ_AUTHENTICATE, SQExtError, SQExtOpcode, SQReq,
-            SunnyCredential, UserStats,
+            ExtOpcodeConn, ExtOpcodeFec, ExtOpcodeUser, FEC_PARAMETER_VERSION, FECParameter,
+            SQ_REQ_AUTHENTICATE, SQExtError, SQExtOpcode, SQReq, SunnyCredential, UserStats,
         },
     },
     quic::QuicConnection,
@@ -56,6 +59,8 @@ pub struct SQServerConn<C: QuicConnection> {
     pub inner: SQConn<C>,
     pub users: SunnyQuicUsers,
     pub user_manager: Option<Arc<dyn UserManager>>,
+    pub fec_cfg: Option<FecCfg>,
+    pub fec_negotiated: Arc<Mutex<Option<FECParameter>>>,
 }
 impl<C: QuicConnection> SQServerConn<C> {
     pub async fn handle_connection(
@@ -235,6 +240,161 @@ impl<C: QuicConnection> SQServerConn<C> {
             },
             SQExtOpcode::User(user_opcode) => {
                 self.handle_user_extension(user_opcode, &mut send).await?;
+            }
+            SQExtOpcode::Fec(fec_opcode) => {
+                self.handle_fec_extension(fec_opcode, &mut send).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_fec_extension(
+        &self,
+        fec_opcode: ExtOpcodeFec,
+        send: &mut C::SendStream,
+    ) -> SResult<()> {
+        match fec_opcode {
+            ExtOpcodeFec::Advertise(req) => {
+                if !self.inner.conn.supports_fec() {
+                    Err::<FECParameter, SQExtError>(SQExtError::NotAvailable)
+                        .encode(send)
+                        .await?;
+                    return Ok(());
+                }
+                if let Err(reason) = req.validate() {
+                    Err::<FECParameter, SQExtError>(SQExtError::Other(reason.to_owned()))
+                        .encode(send)
+                        .await?;
+                    return Ok(());
+                }
+                self.inner.conn.wait_fec_ready().await?;
+
+                let mut negotiated = self.fec_negotiated.lock().await;
+                if negotiated.is_some() {
+                    Err::<FECParameter, SQExtError>(SQExtError::Other(
+                        "FEC parameters cannot be changed during a connection".into(),
+                    ))
+                    .encode(send)
+                    .await?;
+                    return Ok(());
+                }
+
+                let server_rx = self.fec_cfg.as_ref().and_then(|f| f.rx);
+                let server_tx = self.fec_cfg.as_ref().and_then(|f| f.tx);
+
+                // `req.tx_*` is client->server (server RX).
+                let ((tx_n, tx_k, tx_flush_timeout), arm_rx) = match server_rx {
+                    None => ((0, 0, 0), false),
+                    Some(srx) if !srx.is_enabled() => ((0, 0, 0), false),
+                    Some(srx) if srx.is_initial() => {
+                        let (srx_n, srx_k) = srx.resolved_dimensions().unwrap();
+                        let srx_ft = srx.effective_flush_timeout_ms_u32();
+                        if req.tx_n == 0 {
+                            ((0, 0, 0), false)
+                        } else {
+                            ((srx_n, srx_k, srx_ft), false)
+                        }
+                    }
+                    Some(srx) => {
+                        if req.tx_n == 0 {
+                            ((0, 0, 0), false)
+                        } else {
+                            let (n, k) = srx.fixed_dimensions().unwrap_or((req.tx_n, req.tx_k));
+                            let ft = srx
+                                .flush_timeout
+                                .map_or(req.tx_flush_timeout, |d| (*d).min(u32::MAX as u64) as u32);
+                            ((n, k, ft), true)
+                        }
+                    }
+                };
+
+                // `req.rx_*` is server->client (server TX).
+                let ((rx_n, rx_k, rx_flush_timeout), enable_tx) = match server_tx {
+                    None => ((0, 0, 0), false),
+                    Some(stx) if !stx.is_enabled() => ((0, 0, 0), false),
+                    Some(stx) if stx.is_initial() => {
+                        let (stx_n, stx_k) = stx.resolved_dimensions().unwrap();
+                        let stx_ft = stx.effective_flush_timeout_ms_u32();
+                        if (req.rx_n, req.rx_k) != (stx_n, stx_k) {
+                            Err::<FECParameter, SQExtError>(SQExtError::Other(
+                                "FEC parameters conflict with server initial TX FEC".into(),
+                            ))
+                            .encode(send)
+                            .await?;
+                            return Ok(());
+                        }
+                        ((stx_n, stx_k, stx_ft), false)
+                    }
+                    Some(stx) => {
+                        if req.rx_n == 0 {
+                            ((0, 0, 0), false)
+                        } else {
+                            let ft = stx
+                                .flush_timeout
+                                .map_or(req.rx_flush_timeout, |d| (*d).min(u32::MAX as u64) as u32);
+                            match stx.fixed_dimensions() {
+                                None => ((req.rx_n, req.rx_k, ft), true),
+                                Some((stx_n, stx_k)) if stx_n == req.rx_n && stx_k == req.rx_k => {
+                                    ((stx_n, stx_k, ft), true)
+                                }
+                                Some(_) => ((0, 0, 0), false),
+                            }
+                        }
+                    }
+                };
+
+                if arm_rx
+                    && let Err(err) = self.inner.conn.arm_fec_receive(
+                        tx_n,
+                        tx_k,
+                        Duration::from_millis(tx_flush_timeout as u64),
+                    )
+                {
+                    Err::<FECParameter, SQExtError>(err).encode(send).await?;
+                    return Ok(());
+                }
+
+                if enable_tx
+                    && let Err(err) = self.inner.conn.enable_fec_transmit(
+                        rx_n,
+                        rx_k,
+                        Duration::from_millis(rx_flush_timeout as u64),
+                    )
+                {
+                    Err::<FECParameter, SQExtError>(err).encode(send).await?;
+                    return Ok(());
+                }
+
+                let resp = FECParameter {
+                    version: FEC_PARAMETER_VERSION,
+                    tx_n,
+                    tx_k,
+                    tx_adaptive: 0,
+                    tx_flush_timeout,
+                    rx_n,
+                    rx_k,
+                    rx_adaptive: 0,
+                    rx_flush_timeout,
+                };
+                *negotiated = Some(resp);
+                if resp.has_any_enabled() {
+                    info!(
+                        event = "fec:negotiated",
+                        client_tx_n = resp.tx_n,
+                        client_tx_k = resp.tx_k,
+                        client_tx_flush_ms = resp.tx_flush_timeout,
+                        client_rx_n = resp.rx_n,
+                        client_rx_k = resp.rx_k,
+                        client_rx_flush_ms = resp.rx_flush_timeout,
+                        "negotiated FEC parameters"
+                    );
+                } else {
+                    debug!(
+                        event = "fec:negotiation_rejected",
+                        "rejected client FEC advertise"
+                    );
+                }
+                Ok::<FECParameter, SQExtError>(resp).encode(send).await?;
             }
         }
         Ok(())

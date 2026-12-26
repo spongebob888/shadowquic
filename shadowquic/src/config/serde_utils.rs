@@ -202,7 +202,7 @@ where
 /// A whole-number duration. Bare values and `ms` use milliseconds, `s` uses seconds,
 /// and `min` uses minutes.
 /// `LB` is the inclusive minimum in milliseconds and the default value.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DurationMs<const LB: u64 = 0>(u64);
 
 impl<const LB: u64> From<u64> for DurationMs<{ LB }> {

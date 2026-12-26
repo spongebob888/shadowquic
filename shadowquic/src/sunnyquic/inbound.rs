@@ -255,6 +255,8 @@ impl SunnyQuicServer {
             inner: SQConn::new(incom, SetOnce::new()),
             users: user_hash,
             user_manager: Some(user_manager),
+            fec_cfg: None,
+            fec_negotiated: Default::default(),
         };
         let span = tracing::Span::current();
         span.record(

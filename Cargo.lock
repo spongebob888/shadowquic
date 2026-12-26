@@ -2859,9 +2859,9 @@ dependencies = [
 
 [[package]]
 name = "quinn-jls"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a65162de32887d0e7152cb17aaba5caec84f3fd48a9575a84ffdaed122e6790"
+checksum = "b4b68c761083891fcde893ed9e4e7bc67e0143d25aee795202f5fa75119b7cf4"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -2879,9 +2879,9 @@ dependencies = [
 
 [[package]]
 name = "quinn-proto-jls"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17f7de872e60b6f7f9a2805d7ee93792dfa70e76de95257e2200a0f6ebb0858c"
+checksum = "76b387971b8cfe1a1f771063580845ff598a83469a27908c784e0c597076014a"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -2902,9 +2902,9 @@ dependencies = [
 
 [[package]]
 name = "quinn-udp-jls"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d5749a7be268ab1c4fb36b2d6011bffb2c692a7d668c0116663289aa2e91b6d"
+checksum = "a87ef2934382882bd0dd9b00c2eac54bd338653d4d1725027723c4c4af33afb3"
 dependencies = [
  "cfg_aliases",
  "libc",
@@ -3724,7 +3724,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

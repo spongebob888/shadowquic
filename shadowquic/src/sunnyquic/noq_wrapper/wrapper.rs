@@ -276,6 +276,12 @@ impl QuicConnection for Connection {
             sent_packets: stats.sent_packets,
             rtt: path_stats.rtt.as_secs_f64() * 1000.0,
             current_mtu: path_stats.current_mtu,
+            // noq backend has no QUIC-level FEC yet
+            rx_source_symbols: 0,
+            rx_recovered_symbols: 0,
+            rx_repair_symbols: 0,
+            tx_source_symbols: 0,
+            tx_repair_symbols: 0,
         })
     }
 }
@@ -478,7 +484,7 @@ pub fn gen_client_cfg(cfg: &SunnyQuicClientCfg) -> noq::ClientConfig {
         tp_cfg.send_window(window);
     }
     tp_cfg.datagram_receive_buffer_size(Some(MAX_DATAGRAM_WINDOW as usize));
-    let interval: u64 = cfg.keep_alive_interval.clone().into();
+    let interval: u64 = cfg.keep_alive_interval.into();
     tp_cfg.keep_alive_interval(if interval > 0 {
         Some(Duration::from_millis(interval))
     } else {
