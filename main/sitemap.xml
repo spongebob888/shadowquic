@@ -97,6 +97,9 @@
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/congestioncontrol/</loc>
       </url>
       <url>
+        <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/feccfg/</loc>
+      </url>
+      <url>
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/brutalparams/</loc>
       </url>
       <url>
@@ -134,6 +137,9 @@
       </url>
       <url>
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/odhcpleasecfg/</loc>
+      </url>
+      <url>
+        <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/fecdirectioncfg/</loc>
       </url>
       <url>
         <loc>https://spongebob888.github.io/shadowquic/main/configuration/shared/interface/</loc>

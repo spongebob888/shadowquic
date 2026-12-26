@@ -924,6 +924,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#fec" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>fec</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1613,6 +1624,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1838,6 +1853,33 @@
     
   
   Congestion control
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../shared/feccfg/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Fec
 
     
   </span>
@@ -2189,6 +2231,33 @@
     
   
   Odhcp lease
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../shared/fecdirectioncfg/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Fec direction
 
     
   </span>
@@ -2643,6 +2712,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#fec" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>fec</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2870,6 +2950,20 @@ stream count.</p>
 </ul>
 <p>Bytes this side may have in flight before it stalls waiting for
 acknowledgement. Default 40000000.</p>
+<h3 id="fec"><code>fec</code><a class="headerlink" href="#fec" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Type:</strong> <a href="../../shared/feccfg/"><code>FecCfg</code></a> <em>(optional)</em></li>
+<li><strong>Required:</strong> no</li>
+</ul>
+<p>Optional QUIC-layer Reed-Solomon FEC configuration.
+Disabled by default if unset. Enable each direction without pinning dimensions
+to accept the client's advertised parameters.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">fec</span><span class="p">:</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">tx</span><span class="p">:</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="nt">enable</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span><span class="nt">rx</span><span class="p">:</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="nt">enable</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</code></pre></div>
 
 
 
