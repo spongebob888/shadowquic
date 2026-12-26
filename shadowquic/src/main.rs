@@ -169,7 +169,7 @@ async fn main() -> ExitCode {
 
 fn select_api_outbound(cfg: Config, tag: Option<&str>) -> Result<OutboundCfg, String> {
     cfg.validate().map_err(|error| error.to_string())?;
-    if let Some(tag) = tag {
+    let outbound = if let Some(tag) = tag {
         cfg.outbounds
             .into_iter()
             .find(|cfg| cfg.tag() == tag)
@@ -178,7 +178,18 @@ fn select_api_outbound(cfg: Config, tag: Option<&str>) -> Result<OutboundCfg, St
         Ok(cfg.outbounds.into_iter().next().unwrap())
     } else {
         Err("multiple outbounds configured; select one with --outbound TAG".into())
-    }
+    };
+    #[cfg(feature = "dns-server")]
+    let outbound = outbound.map(|mut outbound| {
+        // API commands do not start configured DNS services.
+        match &mut outbound {
+            OutboundCfg::ShadowQuic(cfg) => cfg.addr_resolver = None,
+            OutboundCfg::SunnyQuic(cfg) => cfg.addr_resolver = None,
+            _ => {}
+        }
+        outbound
+    });
+    outbound
 }
 
 async fn call_api(outbound: OutboundCfg, command: ApiCommand) -> Result<(), String> {
@@ -346,6 +357,36 @@ mod tests {
         let outbound = select_api_outbound(cfg, None).unwrap();
         assert_eq!(outbound.tag(), "outbound");
         assert!(matches!(outbound, OutboundCfg::ShadowQuic(_)));
+    }
+
+    #[cfg(feature = "dns-server")]
+    #[test]
+    fn api_ignores_custom_addr_resolver_but_keeps_dns_strategy() {
+        for protocol in ["shadowquic", "sunnyquic"] {
+            let cfg: Config = serde_saphyr::from_str(&format!(
+                "\
+ inbounds:
+  - {{tag: local, type: socks, bind-addr: '127.0.0.1:0'}}
+outbounds:
+  - tag: proxy
+    type: {protocol}
+    addr: proxy.example.com:443
+    server-name: proxy.example.com
+    username: admin
+    password: test
+    addr-resolver: custom
+    addr-dns-strategy: ipv6-only
+"
+            ))
+            .unwrap();
+            let (resolver, strategy) = match select_api_outbound(cfg, None).unwrap() {
+                OutboundCfg::ShadowQuic(cfg) => (cfg.addr_resolver, cfg.addr_dns_strategy),
+                OutboundCfg::SunnyQuic(cfg) => (cfg.addr_resolver, cfg.addr_dns_strategy),
+                other => panic!("unexpected outbound: {other:?}"),
+            };
+            assert_eq!(resolver, None);
+            assert_eq!(strategy, shadowquic::config::DnsStrategy::Ipv6Only);
+        }
     }
 
     #[test]

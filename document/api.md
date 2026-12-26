@@ -8,6 +8,9 @@ With multiple outbounds, select the target by tag:
 `shadowquic api --outbound proxy-out list-users`.
 When only one outbound is configured, the tag option may be omitted.
 
+The `api` subcommand uses the system DNS resolver for the server hostname,
+ignoring the outbound's `addr-resolver` but still honoring `addr-dns-strategy`.
+
 The configured outbound username must start with `admin`, such as `admin`,
 `admin_bob`, or `admin123`. Other users can still proxy traffic, but API calls
 return `PermissionDenied`.
