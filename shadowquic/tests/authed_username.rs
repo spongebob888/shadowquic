@@ -39,7 +39,7 @@ async fn shadowquic_client_sqconn_records_authenticated_username() {
     let client = ShadowQuicClient::new(
         ShadowQuicClientCfg {
             tag: "outbound".into(),
-            addr: bind_addr.to_string(),
+            addr: bind_addr.into(),
             username: username.into(),
             password: password.into(),
             server_name: "localhost".into(),
@@ -85,7 +85,7 @@ async fn sunnyquic_client_sqconn_records_authenticated_username() {
     let client = SunnyQuicClient::new(
         SunnyQuicClientCfg {
             tag: "outbound".into(),
-            addr: bind_addr.to_string(),
+            addr: bind_addr.into(),
             username: username.into(),
             password: password.into(),
             server_name: "localhost".into(),

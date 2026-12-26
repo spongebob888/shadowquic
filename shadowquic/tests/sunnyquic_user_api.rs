@@ -208,7 +208,7 @@ fn client_at(addr: &str, username: &str, password: &str) -> SunnyQuicClient {
             tag: "outbound".into(),
             username: username.into(),
             password: password.into(),
-            addr: addr.into(),
+            addr: addr.parse().unwrap(),
             server_name: "localhost".into(),
             alpn: vec!["h3".into()],
             cert_path: Some("../assets/certs/MyCA.pem".into()),

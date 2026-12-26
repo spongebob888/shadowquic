@@ -3,7 +3,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use serde::{Deserialize, Deserializer};
 
 use crate::config::{
-    AuthUser, BrutalParams, CipherSuitePreference, CongestionControl, DurationMs,
+    AuthUser, BrutalParams, CipherSuitePreference, CongestionControl, DnsStrategy, DurationMs,
     HasCipherSuitePreference, Interface, SocketOpt, default_alpn, default_congestion_control,
     default_gso, default_half_close_timeout, default_inbound_max_streams, default_initial_mtu,
     default_keep_alive_interval, default_min_mtu, default_mtu_discovery,
@@ -186,10 +186,11 @@ impl Default for SunnyQuicClientCfg {
             dns: None,
             #[cfg(feature = "dns-server")]
             addr_resolver: None,
+            addr_dns_strategy: Default::default(),
             tag: String::new(),
             password: Default::default(),
             username: Default::default(),
-            addr: Default::default(),
+            addr: SocketAddr::from(([0, 0, 0, 0], 0)).into(),
             server_name: Default::default(),
             alpn: Default::default(),
             initial_mtu: default_initial_mtu(),
@@ -236,7 +237,7 @@ pub struct SunnyQuicClientCfg {
     /// password, must be the same as the server
     pub password: String,
     /// Shadowquic server address. example: `127.0.0.0.1:443`, `www.server.com:443`, `[ff::f1]:4443`
-    pub addr: String,
+    pub addr: SocksAddr,
     /// Additional paths for multipath quic
     /// IPV4 or IPv6 path are all fine.
     /// The noq backend opens extra paths as available. Once validated, they
@@ -352,6 +353,10 @@ pub struct SunnyQuicClientCfg {
     /// DNS resolver used to resolve the server address.
     #[cfg(feature = "dns-server")]
     pub addr_resolver: Option<String>,
+
+    /// Dns Strategy for server address resolution
+    #[serde(default)]
+    pub addr_dns_strategy: DnsStrategy,
 
     /// Optional TLS 1.3 cipher suite preference.
     /// If unset, use the crypto provider's default preference order.

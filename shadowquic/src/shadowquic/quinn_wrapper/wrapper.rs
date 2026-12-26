@@ -216,6 +216,7 @@ impl QuicClient for EndClient {
                 protect_path: cfg.protect_path.clone(),
                 try_dual_stack: true,
                 resolver,
+                addr_dns_strategy: Some(cfg.addr_dns_strategy),
             }),
         )
         .await

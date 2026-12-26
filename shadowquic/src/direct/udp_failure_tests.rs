@@ -90,7 +90,7 @@ async fn check_dns_failure(over_stream: bool, established: bool) {
         .unwrap();
         let client = Arc::new(ShadowQuicClient::new(
             ShadowQuicClientCfg {
-                addr: server_addr.to_string(),
+                addr: server_addr.into(),
                 server_name: "localhost".into(),
                 username: "udp-test".into(),
                 password: "udp-test-password".into(),

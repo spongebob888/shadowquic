@@ -175,7 +175,7 @@ impl DirectOut {
     #[hotpath::measure(impl_type = "DirectOut")]
     async fn connect_tcp(&self, dst: SocketAddr) -> Result<TcpStream, SError> {
         let socket = TcpSocketFactory {
-            addr: dst.to_string(),
+            addr: dst.into(),
             keep_alive: self.cfg.tcp_keep_alive,
             interface: self.cfg.socket_opt.bind_interface.clone(),
             fw_mark: self.cfg.socket_opt.fw_mark,
@@ -195,12 +195,13 @@ impl DirectOut {
             _ => None,
         };
         let socket = UdpSocketFactory {
-            addr: dst.to_string(),
+            addr: dst,
             interface,
             fw_mark: self.cfg.socket_opt.fw_mark,
             protect_path: None,
             try_dual_stack: bind_addr.ip().is_unspecified(),
             resolver: self.dns.clone(),
+            addr_dns_strategy: None,
         }
         .create_socket()
         .await?;

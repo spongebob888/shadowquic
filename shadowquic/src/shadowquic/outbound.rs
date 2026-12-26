@@ -60,6 +60,7 @@ impl ShadowQuicClient {
                 protect_path: cfg.protect_path.clone(),
                 try_dual_stack: true,
                 resolver: addr_resolver.clone(),
+                addr_dns_strategy: Some(cfg.addr_dns_strategy),
             }),
             addr_resolver,
             config: cfg,
@@ -70,9 +71,13 @@ impl ShadowQuicClient {
     }
 
     pub async fn get_conn(&self) -> Result<ShadowQuicConn, SError> {
-        let addr =
-            crate::dns::resolve_destination(&*self.addr_resolver, &self.config.addr.parse()?, None)
-                .await?;
+        let server = &self.config.addr;
+        let addr = crate::dns::resolve_destination(
+            &*self.addr_resolver,
+            server,
+            server.is_domain().then_some(&self.config.addr_dns_strategy),
+        )
+        .await?;
         let end = self
             .quic_end
             .get_or_try_init(|| self.init_endpoint())

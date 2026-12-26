@@ -77,7 +77,7 @@ async fn experiment() -> Result<()> {
     let manager = Manager::single(Box::new(server), Arc::new(DirectOut::default()));
     let client = SunnyQuicClient::new(
         SunnyQuicClientCfg {
-            addr: primary.to_string(),
+            addr: primary.into(),
             extra_paths: vec![QuicPath {
                 addr: extra.into(),
                 bind_addr: Some(Interface::Address(LOCAL.parse()?)),

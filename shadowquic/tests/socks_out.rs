@@ -123,8 +123,9 @@ async fn spawn_socks() {
             dns: None,
             #[cfg(feature = "dns-server")]
             addr_resolver: None,
+            addr_dns_strategy: Default::default(),
             tag: "outbound".into(),
-            addr: "[::1]:1094".into(),
+            addr: "[::1]:1094".parse().unwrap(),
             username: Some("test".into()),
             password: Some("test".into()),
             socket_opt: Default::default(),

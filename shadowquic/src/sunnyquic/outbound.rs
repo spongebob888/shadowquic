@@ -40,6 +40,7 @@ pub(super) fn client_socket_factories(
         protect_path: cfg.protect_path.clone(),
         try_dual_stack,
         resolver,
+        addr_dns_strategy: Some(cfg.addr_dns_strategy),
     };
     let mut factories: Vec<Arc<dyn SocketFactory>> = vec![Arc::new(primary.clone())];
     let default_binding = primary.interface.clone().map(|binding| match binding {
@@ -51,8 +52,9 @@ pub(super) fn client_socket_factories(
     });
     for path in &cfg.extra_paths {
         factories.push(Arc::new(UdpSocketFactory {
-            addr: path.addr.to_string(),
+            addr: path.addr.clone(),
             interface: path.bind_addr.clone().or_else(|| default_binding.clone()),
+            addr_dns_strategy: None,
             ..primary.clone()
         }));
     }
@@ -93,9 +95,13 @@ impl SunnyQuicClient {
     }
 
     pub async fn get_conn(&self) -> Result<SunnyQuicConn, SError> {
-        let addr =
-            crate::dns::resolve_destination(&*self.addr_resolver, &self.config.addr.parse()?, None)
-                .await?;
+        let server = &self.config.addr;
+        let addr = crate::dns::resolve_destination(
+            &*self.addr_resolver,
+            server,
+            server.is_domain().then_some(&self.config.addr_dns_strategy),
+        )
+        .await?;
         let end = self
             .quic_end
             .get_or_try_init(|| self.init_endpoint())

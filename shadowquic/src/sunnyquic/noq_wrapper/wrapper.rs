@@ -785,7 +785,7 @@ mod tests {
             endpoint_with_sockets(sockets, Some(gen_server_config(&cfg, &mut crypto))).unwrap();
         let client = crate::sunnyquic::outbound::SunnyQuicClient::new(
             SunnyQuicClientCfg {
-                addr: addr.to_string(),
+                addr: addr.into(),
                 cert_path: Some("../assets/certs/MyCA.pem".into()),
                 ..Default::default()
             },

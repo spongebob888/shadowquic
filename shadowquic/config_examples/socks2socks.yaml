@@ -9,6 +9,7 @@ outbounds:
   - tag: socks-outbound
     type: socks
     addr: "192.168.7.1:1089"
+    # addr-dns-strategy: prefer-ipv4 # Applies when addr uses a hostname.
     # username: "username"
     # password: "password"
 log-level: "trace"

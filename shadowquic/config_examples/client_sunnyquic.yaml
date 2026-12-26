@@ -6,6 +6,7 @@ outbounds:
   - tag: sunnyquic-outbound
     type: sunnyquic
     addr: "127.0.0.1:1443"
+    # addr-dns-strategy: prefer-ipv4 # Applies when addr uses a hostname.
     # Optional noq paths, each with its own UDP socket.
     # extra-paths:
     #   - "[::1]:1443"

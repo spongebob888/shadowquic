@@ -121,6 +121,10 @@ pub struct SocksAddr {
     pub port: u16,
 }
 impl SocksAddr {
+    pub(crate) fn is_domain(&self) -> bool {
+        matches!(self.addr, AddrOrDomain::Domain(_))
+    }
+
     /// Normalize IP literals, including IPv4-mapped IPv6, without resolving domains.
     pub(crate) fn canonicalize_ip(&mut self) {
         let ip = match &self.addr {

@@ -255,7 +255,7 @@ async fn shadowquic_client_server(over_stream: bool, port: u16) {
             tag: "outbound".into(),
             password: "123".into(),
             username: "123".into(),
-            addr: format!("127.0.0.1:{}", port + 10),
+            addr: SocketAddr::from(([127, 0, 0, 1], port + 10)).into(),
             server_name: "localhost".into(),
             alpn: vec!["h3".into()],
             initial_mtu: 1200,

@@ -1,6 +1,10 @@
 use std::net::SocketAddr;
 
-use crate::config::DnsStrategy;
+use crate::{
+    config::DnsStrategy,
+    error::SError,
+    msgs::socks5::{AddrOrDomain, SocksAddr},
+};
 
 #[cfg(feature = "dns-server")]
 mod imple;
@@ -15,11 +19,10 @@ pub use unimple::*;
 /// Resolve an endpoint with the selected resolver without blocking the runtime.
 pub(crate) async fn resolve_destination(
     resolver: &dyn DnsService,
-    dst: &crate::msgs::socks5::SocksAddr,
-    strategy: Option<&crate::config::DnsStrategy>,
-) -> Result<std::net::SocketAddr, crate::error::SError> {
-    use crate::{error::SError, msgs::socks5::AddrOrDomain};
-    use std::net::{IpAddr, SocketAddr};
+    dst: &SocksAddr,
+    strategy: Option<&DnsStrategy>,
+) -> Result<SocketAddr, SError> {
+    use std::net::IpAddr;
     let ips = match &dst.addr {
         AddrOrDomain::V4(ip) => vec![IpAddr::from(*ip)],
         AddrOrDomain::V6(ip) => vec![IpAddr::from(*ip)],
@@ -86,6 +89,62 @@ mod test {
             // ::1:8080 (IPv6)
             SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 8080),
         ]
+    }
+
+    #[tokio::test]
+    async fn addr_dns_strategy_applies_to_hostnames_and_udp_socket_family() {
+        use crate::utils::socket_opt::{SocketFactory, UdpSocketFactory};
+        use std::sync::Arc;
+
+        struct TestResolver;
+
+        #[async_trait::async_trait]
+        impl DnsService for TestResolver {
+            #[cfg(feature = "dns-server")]
+            async fn exchange(&self, _query: &[u8]) -> Result<Vec<u8>, SError> {
+                unreachable!("the test resolver supplies IP addresses directly")
+            }
+
+            async fn resolve(&self, domain: &str) -> Result<Vec<IpAddr>, SError> {
+                match domain {
+                    "server.test" => {
+                        Ok(vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()])
+                    }
+                    "v6-only.test" => Ok(vec![Ipv6Addr::LOCALHOST.into()]),
+                    _ => panic!("unexpected DNS lookup for {domain}"),
+                }
+            }
+        }
+
+        let resolver = Arc::new(TestResolver);
+        let addr = "v6-only.test:443".parse().unwrap();
+        assert_eq!(
+            resolve_destination(resolver.as_ref(), &addr, Some(&DnsStrategy::PreferIpv4))
+                .await
+                .unwrap(),
+            "[::1]:443".parse().unwrap(),
+        );
+        assert!(matches!(
+            resolve_destination(resolver.as_ref(), &addr, Some(&DnsStrategy::Ipv4Only)).await,
+            Err(SError::DomainResolveFailed(_)),
+        ));
+
+        let mut factory = UdpSocketFactory {
+            addr: "server.test:443".parse().unwrap(),
+            interface: None,
+            fw_mark: None,
+            protect_path: None,
+            try_dual_stack: false,
+            resolver,
+            addr_dns_strategy: Some(DnsStrategy::PreferIpv4),
+        };
+        let socket = factory.create_socket().await.unwrap();
+        assert!(socket.local_addr().unwrap().as_socket().unwrap().is_ipv4());
+
+        factory.addr = "127.0.0.1:443".parse().unwrap();
+        factory.addr_dns_strategy = Some(DnsStrategy::Ipv6Only);
+        let socket = factory.create_socket().await.unwrap();
+        assert!(socket.local_addr().unwrap().as_socket().unwrap().is_ipv4());
     }
 
     #[test]

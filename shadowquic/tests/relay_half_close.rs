@@ -216,7 +216,7 @@ async fn proxy_pair(cfg: ProxyConfig) -> Proxy {
     .unwrap();
     let sq_client = ShadowQuicClient::new(
         ShadowQuicClientCfg {
-            addr: server_addr.to_string(),
+            addr: server_addr.into(),
             username: "user".into(),
             password: "password".into(),
             server_name: "localhost".into(),

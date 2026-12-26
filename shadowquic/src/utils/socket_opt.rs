@@ -2,7 +2,10 @@ use std::{io, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::{config::Interface, msgs::socks5::SocksAddr};
+use crate::{
+    config::{DnsStrategy, Interface},
+    msgs::socks5::SocksAddr,
+};
 
 #[async_trait::async_trait]
 pub trait SocketFactory: Send + Sync {
@@ -30,12 +33,14 @@ pub trait SocketFactory: Send + Sync {
 }
 #[derive(Clone)]
 pub struct UdpSocketFactory {
-    pub addr: String,
+    pub addr: SocksAddr,
     pub interface: Option<Interface>,
     pub fw_mark: Option<u32>,
     pub protect_path: Option<PathBuf>,
     pub try_dual_stack: bool,
     pub resolver: Arc<dyn crate::dns::DnsService>,
+    /// Address selection for peer hostnames; `None` keeps resolver order.
+    pub addr_dns_strategy: Option<DnsStrategy>,
 }
 #[async_trait::async_trait]
 impl SocketFactory for UdpSocketFactory {
@@ -45,12 +50,14 @@ impl SocketFactory for UdpSocketFactory {
     }
 
     async fn create_bound_udp_socket(&self, local: SocketAddr, peer: &str) -> io::Result<Socket> {
-        self.bind_udp_socket(Some(local), self.interface.as_ref(), peer)
+        let peer = peer.parse().map_err(io::Error::other)?;
+        self.bind_udp_socket(Some(local), self.interface.as_ref(), &peer)
             .await
     }
 
     async fn create_device_bound_udp_socket(&self, device: &str, peer: &str) -> io::Result<Socket> {
-        self.bind_udp_socket(None, Some(&Interface::Device(device.to_owned())), peer)
+        let peer = peer.parse().map_err(io::Error::other)?;
+        self.bind_udp_socket(None, Some(&Interface::Device(device.to_owned())), &peer)
             .await
     }
 }
@@ -60,16 +67,19 @@ impl UdpSocketFactory {
         &self,
         local: Option<SocketAddr>,
         interface: Option<&Interface>,
-        peer: &str,
+        peer: &SocksAddr,
     ) -> io::Result<Socket> {
         // A dedicated bind already determines the family. Only device policy
         // needs to look up the peer to recognize the loopback exception.
         let destination = if local.is_none() || matches!(interface, Some(Interface::Device(_))) {
-            let peer = peer.parse::<SocksAddr>().map_err(io::Error::other)?;
             Some(
-                crate::dns::resolve_destination(self.resolver.as_ref(), &peer, None)
-                    .await
-                    .map_err(io::Error::other)?,
+                crate::dns::resolve_destination(
+                    self.resolver.as_ref(),
+                    peer,
+                    self.addr_dns_strategy.as_ref().filter(|_| peer.is_domain()),
+                )
+                .await
+                .map_err(io::Error::other)?,
             )
         } else {
             None
@@ -168,7 +178,7 @@ impl UdpSocketFactory {
 }
 
 pub struct TcpSocketFactory {
-    pub addr: String,
+    pub addr: SocksAddr,
     /// Enable SO_KEEPALIVE using the operating system's probe timings.
     pub keep_alive: bool,
     pub interface: Option<Interface>,
@@ -179,33 +189,16 @@ pub struct TcpSocketFactory {
 #[async_trait::async_trait]
 impl SocketFactory for TcpSocketFactory {
     async fn create_socket(&self) -> std::io::Result<socket2::Socket> {
-        let socks_addr = self.addr.parse::<SocksAddr>().map_err(io::Error::other)?;
-        let addr = match socks_addr.addr {
-            crate::msgs::socks5::AddrOrDomain::Domain(domain) => {
-                let domain_str = std::str::from_utf8(&domain.contents)
-                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid domain"))?;
-                let ips = self
-                    .resolver
-                    .resolve(domain_str)
-                    .await
-                    .map_err(io::Error::other)?;
-                if ips.is_empty() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "No IPs found for domain",
-                    ));
-                }
-                SocketAddr::new(ips[0], socks_addr.port)
-            }
-            crate::msgs::socks5::AddrOrDomain::V4(ipv4) => SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::from(ipv4)),
-                socks_addr.port,
-            ),
-            crate::msgs::socks5::AddrOrDomain::V6(ipv6) => SocketAddr::new(
-                std::net::IpAddr::V6(std::net::Ipv6Addr::from(ipv6)),
-                socks_addr.port,
-            ),
-        };
+        let addr = crate::dns::resolve_destination(self.resolver.as_ref(), &self.addr, None)
+            .await
+            .map_err(io::Error::other)?;
+        self.create_socket_for(addr).await
+    }
+}
+
+impl TcpSocketFactory {
+    /// Create a socket for the same resolved address that will be dialed.
+    pub(crate) async fn create_socket_for(&self, addr: SocketAddr) -> io::Result<Socket> {
         let socket = if let Some(Interface::Address(bind_addr)) = self.interface {
             let domain = if bind_addr.ip().is_ipv4() {
                 Domain::IPV4
@@ -401,24 +394,26 @@ mod tests {
     async fn test_udp_socket_factory_creation() {
         // Create factory with no special options
         let factory = UdpSocketFactory {
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: None,
             fw_mark: None,
             protect_path: None,
             try_dual_stack: true,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
         let socket = factory.create_socket().await.unwrap();
         assert!(socket.local_addr().is_ok());
 
         // Create factory with interface address
         let factory_ip = UdpSocketFactory {
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: Some(Interface::Address("127.0.0.1:0".parse().unwrap())),
             fw_mark: None,
             protect_path: None,
             try_dual_stack: true,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
         let socket_ip = factory_ip.create_socket().await.unwrap();
         assert_eq!(
@@ -428,12 +423,13 @@ mod tests {
 
         // Create factory with firewall mark (only on supported platforms)
         let factory_mark = UdpSocketFactory {
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: None,
             fw_mark: Some(123),
             protect_path: None,
             try_dual_stack: true,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
 
         let res = factory_mark.create_socket().await;
@@ -460,7 +456,7 @@ mod tests {
             for bind in [false, true] {
                 for keep_alive in [false, true] {
                     let factory = TcpSocketFactory {
-                        addr: addr.into(),
+                        addr: addr.parse().unwrap(),
                         keep_alive,
                         interface: bind.then(|| Interface::Address(addr.parse().unwrap())),
                         fw_mark: None,
@@ -483,7 +479,7 @@ mod tests {
         // Create factory with no special options
         let factory = TcpSocketFactory {
             keep_alive: false,
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: None,
             fw_mark: None,
             protect_path: None,
@@ -495,7 +491,7 @@ mod tests {
         // Create factory with interface address
         let factory_ip = TcpSocketFactory {
             keep_alive: false,
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: Some(Interface::Address("127.0.0.1:0".parse().unwrap())),
             fw_mark: None,
             protect_path: None,
@@ -510,7 +506,7 @@ mod tests {
         // Create factory with firewall mark (only on supported platforms)
         let factory_mark = TcpSocketFactory {
             keep_alive: false,
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: None,
             fw_mark: Some(123),
             protect_path: None,
@@ -561,12 +557,13 @@ mod tests {
         let recv_addr = receiver.local_addr().unwrap();
 
         let factory = UdpSocketFactory {
-            addr: recv_addr.to_string(),
+            addr: recv_addr.into(),
             interface: Some(Interface::Device(iface.clone())),
             fw_mark: None,
             protect_path: None,
             try_dual_stack: false,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
         let socket = factory
             .create_socket()
@@ -609,7 +606,7 @@ mod tests {
 
         let factory = TcpSocketFactory {
             keep_alive: false,
-            addr: listen_addr.to_string(),
+            addr: listen_addr.into(),
             interface: Some(Interface::Device(iface.clone())),
             fw_mark: None,
             protect_path: None,
@@ -641,12 +638,13 @@ mod tests {
     #[tokio::test]
     async fn test_udp_socket_factory_device_loopback() {
         let factory = UdpSocketFactory {
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: Some(Interface::Device("nonexistent_device_name_123".to_string())),
             fw_mark: None,
             protect_path: None,
             try_dual_stack: false,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
         let socket = factory.create_socket().await.unwrap();
         assert!(socket.local_addr().is_ok());
@@ -657,7 +655,7 @@ mod tests {
     async fn test_tcp_socket_factory_device_loopback() {
         let factory = TcpSocketFactory {
             keep_alive: false,
-            addr: "127.0.0.1:0".to_string(),
+            addr: "127.0.0.1:0".parse().unwrap(),
             interface: Some(Interface::Device("nonexistent_device_name_123".to_string())),
             fw_mark: None,
             protect_path: None,
@@ -678,12 +676,13 @@ mod tests {
         };
 
         let factory = UdpSocketFactory {
-            addr: "1.1.1.1:53".to_string(),
+            addr: "1.1.1.1:53".parse().unwrap(),
             interface: Some(Interface::Address(SocketAddr::new(local_ip, 0))),
             fw_mark: None,
             protect_path: None,
             try_dual_stack: false,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
 
         let socket = factory
@@ -732,7 +731,7 @@ mod tests {
 
         let factory = TcpSocketFactory {
             keep_alive: false,
-            addr: "1.1.1.1:80".to_string(),
+            addr: "1.1.1.1:80".parse().unwrap(),
             interface: Some(Interface::Address(SocketAddr::new(local_ip, 0))),
             fw_mark: None,
             protect_path: None,
@@ -778,12 +777,13 @@ mod tests {
         };
 
         let factory = UdpSocketFactory {
-            addr: "1.1.1.1:53".to_string(),
+            addr: "1.1.1.1:53".parse().unwrap(),
             interface: Some(Interface::Device(iface.clone())),
             fw_mark: None,
             protect_path: None,
             try_dual_stack: false,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
 
         let socket = match factory.create_socket().await {
@@ -823,7 +823,7 @@ mod tests {
 
         let factory = TcpSocketFactory {
             keep_alive: false,
-            addr: "1.1.1.1:80".to_string(),
+            addr: "1.1.1.1:80".parse().unwrap(),
             interface: Some(Interface::Device(iface.clone())),
             fw_mark: None,
             protect_path: None,
@@ -863,12 +863,13 @@ mod tests {
         };
 
         let factory = UdpSocketFactory {
-            addr: "1.1.1.1:53".to_string(),
+            addr: "1.1.1.1:53".parse().unwrap(),
             interface: Some(Interface::Device(iface.clone())),
             fw_mark: None,
             protect_path: None,
             try_dual_stack: false,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
 
         let socket = match factory.create_socket().await {
@@ -906,7 +907,7 @@ mod tests {
 
         let factory = TcpSocketFactory {
             keep_alive: false,
-            addr: "1.1.1.1:80".to_string(),
+            addr: "1.1.1.1:80".parse().unwrap(),
             interface: Some(Interface::Device(iface.clone())),
             fw_mark: None,
             protect_path: None,
@@ -942,12 +943,13 @@ mod tests {
         };
 
         let factory = UdpSocketFactory {
-            addr: "1.1.1.1:53".to_string(),
+            addr: "1.1.1.1:53".parse().unwrap(),
             interface: Some(Interface::Device(alias)),
             fw_mark: None,
             protect_path: None,
             try_dual_stack: true,
             resolver: test_resolver(),
+            addr_dns_strategy: None,
         };
 
         let socket = factory.create_socket().await.unwrap();
@@ -966,7 +968,7 @@ mod tests {
 
         let factory = TcpSocketFactory {
             keep_alive: false,
-            addr: "1.1.1.1:80".to_string(),
+            addr: "1.1.1.1:80".parse().unwrap(),
             interface: Some(Interface::Device(alias)),
             fw_mark: None,
             protect_path: None,

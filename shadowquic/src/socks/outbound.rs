@@ -22,7 +22,7 @@ use tracing::{error, instrument};
 use crate::{
     Outbound, ProxyRequest,
     config::SocksClientCfg,
-    dns::ResolverManager,
+    dns::{ResolverManager, resolve_destination},
     error::SError,
     msgs::socks5::{AuthReply, AuthReq, CmdReq, SOCKS5_AUTH_METHOD_NONE, VarVec},
     msgs::{SDecode, SEncode},
@@ -31,7 +31,7 @@ use crate::{
 #[derive(Clone)]
 pub struct SocksClient {
     pub cfg: SocksClientCfg,
-    pub(crate) tcp_socket_factory: Arc<dyn SocketFactory>,
+    pub(crate) tcp_socket_factory: Arc<TcpSocketFactory>,
     pub(crate) addr_resolver: Arc<dyn crate::dns::DnsService>,
 }
 
@@ -136,17 +136,25 @@ impl SocksClient {
         Ok(tcp)
     }
 
-    async fn connect_destination(&self, dst: SocksAddr) -> Result<tokio::net::TcpStream, SError> {
-        tracing::info!(event = "socks:connection_started", server = %self.cfg.addr, "connect to socks server");
-        let socket = self.tcp_socket_factory.create_socket().await?;
-        let std_stream: std::net::TcpStream = socket.into();
-        let tokio_socket = tokio::net::TcpSocket::from_std_stream(std_stream);
-        let addr =
-            crate::dns::resolve_destination(&*self.addr_resolver, &self.cfg.addr.parse()?, None)
-                .await?;
-        let tcp = tokio_socket.connect(addr).await?;
+    async fn connect_server(&self) -> Result<TcpStream, SError> {
+        let server = &self.cfg.addr;
+        let addr = resolve_destination(
+            self.addr_resolver.as_ref(),
+            server,
+            server.is_domain().then_some(&self.cfg.addr_dns_strategy),
+        )
+        .await?;
+        let socket = self.tcp_socket_factory.create_socket_for(addr).await?;
+        let tcp = tokio::net::TcpSocket::from_std_stream(socket.into())
+            .connect(addr)
+            .await?;
         tcp.set_nodelay(true)?;
-        let mut tcp = self.authenticate(tcp).await?;
+        self.authenticate(tcp).await
+    }
+
+    async fn connect_destination(&self, dst: SocksAddr) -> Result<TcpStream, SError> {
+        tracing::info!(event = "socks:connection_started", server = %self.cfg.addr, "connect to socks server");
+        let mut tcp = self.connect_server().await?;
         let socksreq = CmdReq {
             version: SOCKS5_VERSION,
             cmd: SOCKS5_CMD_TCP_CONNECT,
@@ -184,19 +192,7 @@ impl SocksClient {
             server_addr = %self.cfg.addr,
             "connect to socks server",
         );
-        let socket = self.tcp_socket_factory.create_socket().await?;
-        let std_stream: std::net::TcpStream = socket.into();
-        let tokio_socket = tokio::net::TcpSocket::from_std_stream(std_stream);
-        let addr = self.cfg.addr.to_socket_addrs()?.next().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "socks server address not found",
-            )
-        })?;
-        let tcp = tokio_socket.connect(addr).await?;
-        tcp.set_nodelay(true)?;
-
-        let mut tcp = self.authenticate(tcp).await?;
+        let mut tcp = self.connect_server().await?;
 
         let socksreq = CmdReq {
             version: SOCKS5_VERSION,
@@ -219,12 +215,13 @@ impl SocksClient {
             .ok_or_else(|| SError::DomainResolveFailed(rep.bind_addr.to_string()))?;
 
         let udp_socket_factory = UdpSocketFactory {
-            addr: peer_addr.to_string(),
+            addr: peer_addr.into(),
             interface: self.cfg.socket_opt.bind_interface.clone(),
             fw_mark: self.cfg.socket_opt.fw_mark,
             protect_path: None,
             try_dual_stack: false,
             resolver: self.addr_resolver.clone(),
+            addr_dns_strategy: None,
         };
         let socket = udp_socket_factory.create_socket().await?;
         socket.set_nonblocking(true)?;
@@ -288,6 +285,52 @@ mod tests {
     use bytes::Bytes;
     use tokio::{io::AsyncWriteExt, net::TcpListener, sync::mpsc};
 
+    #[tokio::test]
+    async fn socks_server_addr_dns_strategy_selects_the_socket_and_peer_family() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        struct TestResolver;
+
+        #[async_trait]
+        impl crate::dns::DnsService for TestResolver {
+            #[cfg(feature = "dns-server")]
+            async fn exchange(&self, _query: &[u8]) -> Result<Vec<u8>, SError> {
+                unreachable!("the test resolver supplies IP addresses directly")
+            }
+
+            async fn resolve(&self, domain: &str) -> Result<Vec<IpAddr>, SError> {
+                assert_eq!(domain, "socks-server.test");
+                Ok(vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()])
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+        let cfg = serde_saphyr::from_str(&format!(
+            "tag: socks\naddr: socks-server.test:{}\naddr-dns-strategy: ipv4-only\n",
+            server_addr.port()
+        ))
+        .unwrap();
+        let mut client = SocksClient::new(cfg, Arc::new(ResolverManager::new()));
+        client.addr_resolver = Arc::new(TestResolver);
+
+        let serve = async {
+            let (mut stream, _) = listener.accept().await?;
+            AuthReq::decode(&mut stream).await?;
+            stream
+                .write_all(&[SOCKS5_VERSION, SOCKS5_AUTH_METHOD_NONE])
+                .await?;
+            Ok::<_, SError>(())
+        };
+        let (stream, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::try_join!(client.connect_server(), serve)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), server_addr);
+    }
+
     /// The SOCKS server names the relay of a UDP association, so the name may
     /// be anything: one that does not resolve must fail the association.
     #[tokio::test]
@@ -323,8 +366,9 @@ mod tests {
                 dns: None,
                 #[cfg(feature = "dns-server")]
                 addr_resolver: None,
+                addr_dns_strategy: Default::default(),
                 tag: "socks".into(),
-                addr: server_addr.to_string(),
+                addr: server_addr.into(),
                 username: None,
                 password: None,
                 socket_opt: Default::default(),

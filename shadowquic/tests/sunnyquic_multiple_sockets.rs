@@ -38,7 +38,7 @@ async fn server(bind: &str, extra: &[&str]) -> Result<EndServer> {
 
 async fn client(primary: SocketAddr, extra_paths: Vec<QuicPath>) -> Result<EndClient> {
     let mut cfg = SunnyQuicClientCfg {
-        addr: primary.to_string(),
+        addr: primary.into(),
         server_name: "localhost".into(),
         cert_path: Some("../assets/certs/MyCA.pem".into()),
         extra_paths,

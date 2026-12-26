@@ -189,8 +189,9 @@ async fn spawn_mixed_proxy_chain(entry_port: u16, upstream_port: u16) {
             dns: None,
             #[cfg(feature = "dns-server")]
             addr_resolver: None,
+            addr_dns_strategy: Default::default(),
             tag: "outbound".into(),
-            addr: format!("[::1]:{}", upstream_port),
+            addr: SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, upstream_port)).into(),
             username: Some("test".into()),
             password: Some("test".into()),
             socket_opt: SocketOpt::default(),

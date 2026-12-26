@@ -129,7 +129,7 @@ async fn echo_through_split_client_hello() -> Result<(), String> {
             password: "pass".into(),
             addr: delaying_relay(server_addr, Duration::from_millis(100))
                 .await
-                .to_string(),
+                .into(),
             server_name: "localhost".into(),
             alpn: large_alpn(),
             initial_mtu: 1200,
@@ -236,7 +236,7 @@ async fn zero_rtt_without_alpn_or_server_name_is_handed_out_before_the_handshake
     let client = EndClient::new(&ShadowQuicClientCfg {
         username: "user".into(),
         password: "pass".into(),
-        addr: relay.to_string(),
+        addr: relay.into(),
         // An IP address: no server name in the ClientHello.
         server_name: "127.0.0.1".into(),
         alpn: vec![],

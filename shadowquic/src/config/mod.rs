@@ -16,6 +16,7 @@ use crate::{
     direct::outbound::DirectOut,
     drop_outbound::DropOutbound,
     error::SError,
+    msgs::socks5::SocksAddr,
     shadowquic::{inbound::ShadowQuicServer, outbound::ShadowQuicClient},
     socks::{inbound::SocksServer, outbound::SocksClient},
     sunnyquic::{inbound::SunnyQuicServer, outbound::SunnyQuicClient},
@@ -960,9 +961,12 @@ pub struct SocksClientCfg {
     /// DNS resolver used to resolve the server address.
     #[cfg(feature = "dns-server")]
     pub addr_resolver: Option<String>,
+    /// Address family selection for the server hostname.
+    #[serde(default)]
+    pub addr_dns_strategy: DnsStrategy,
     /// Required label for this endpoint.
     pub tag: String,
-    pub addr: String,
+    pub addr: SocksAddr,
     /// SOCKS5 username, optional
     pub username: Option<String>,
     /// SOCKS5 password, optional
@@ -1307,6 +1311,35 @@ impl LogLevel {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn proxy_outbound_addr_dns_strategy_parses_and_defaults_to_prefer_ipv4() {
+        use super::{DnsStrategy, OutboundCfg};
+
+        for protocol in ["shadowquic", "sunnyquic", "socks"] {
+            let server_name = if protocol == "socks" {
+                ""
+            } else {
+                "server-name: server.test\n"
+            };
+            for (field, expected) in [
+                ("", DnsStrategy::PreferIpv4),
+                ("addr-dns-strategy: ipv6-only\n", DnsStrategy::Ipv6Only),
+            ] {
+                let yaml = format!(
+                    "type: {protocol}\ntag: test\naddr: server.test:443\nusername: test\npassword: test\n{server_name}{field}"
+                );
+                let cfg: OutboundCfg = serde_saphyr::from_str(&yaml).unwrap();
+                let actual = match cfg {
+                    OutboundCfg::ShadowQuic(cfg) => cfg.addr_dns_strategy,
+                    OutboundCfg::SunnyQuic(cfg) => cfg.addr_dns_strategy,
+                    OutboundCfg::Socks(cfg) => cfg.addr_dns_strategy,
+                    _ => unreachable!(),
+                };
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
     #[test]
     fn outbound_half_close_timeout_parses_and_defaults_to_sixty_seconds() {
         use super::OutboundCfg;

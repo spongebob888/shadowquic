@@ -45,7 +45,7 @@ fn client(server_addr: SocketAddr, trusted: bool, alpn: Vec<String>) -> SunnyQui
             tag: "outbound".into(),
             username: "user".into(),
             password: "pass".into(),
-            addr: server_addr.to_string(),
+            addr: server_addr.into(),
             server_name: "localhost".into(),
             alpn,
             initial_mtu: 1200,

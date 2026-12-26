@@ -28,7 +28,7 @@ async fn port_hopping_changes_the_udp_source_port_and_preserves_an_open_stream()
     .unwrap();
     let client = ShadowQuicClient::new(
         ShadowQuicClientCfg {
-            addr: server.local_addr().unwrap().to_string(),
+            addr: server.local_addr().unwrap().into(),
             server_name: "localhost".into(),
             username: user.username,
             password: user.password,

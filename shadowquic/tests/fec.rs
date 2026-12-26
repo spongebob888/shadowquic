@@ -159,7 +159,7 @@ fn client_cfg(addr: SocketAddr, fec: Option<FecCfg>) -> ShadowQuicClientCfg {
         tag: "outbound".into(),
         username: "user1".into(),
         password: "pass1".into(),
-        addr: addr.to_string(),
+        addr: addr.into(),
         server_name: "localhost".into(),
         alpn: vec!["h3".into()],
         initial_mtu: default_initial_mtu(),

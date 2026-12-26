@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{DurationMs, deserialize_bps};
 use crate::config::{
-    AuthUser, CipherSuitePreference, CongestionControl, HasCipherSuitePreference, SocketOpt,
-    default_alpn, default_blackhole_detection, default_blackhole_threshold,
+    AuthUser, CipherSuitePreference, CongestionControl, DnsStrategy, HasCipherSuitePreference,
+    SocketOpt, default_alpn, default_blackhole_detection, default_blackhole_threshold,
     default_brutal_ack_compensate, default_brutal_bandwidth, default_brutal_cwnd_gain,
     default_brutal_min_ack_rate, default_brutal_min_sample_count, default_brutal_min_window,
     default_congestion_control, default_gso, default_half_close_timeout,
@@ -14,6 +14,7 @@ use crate::config::{
     default_port_hopping_enable, default_port_hopping_interval, default_port_hopping_jitter,
     default_store_flush_interval, default_stream_receive_window, default_zero_rtt,
 };
+use crate::msgs::socks5::SocksAddr;
 
 pub fn default_rate_limit() -> u64 {
     u64::MAX
@@ -612,10 +613,11 @@ impl Default for ShadowQuicClientCfg {
             dns: None,
             #[cfg(feature = "dns-server")]
             addr_resolver: None,
+            addr_dns_strategy: Default::default(),
             tag: String::new(),
             password: Default::default(),
             username: Default::default(),
-            addr: Default::default(),
+            addr: SocketAddr::from(([0, 0, 0, 0], 0)).into(),
             server_name: Default::default(),
             alpn: Default::default(),
             initial_mtu: default_initial_mtu(),
@@ -697,7 +699,7 @@ pub struct ShadowQuicClientCfg {
     /// password, must be the same as the server
     pub password: String,
     /// Shadowquic server address. example: `127.0.0.0.1:443`, `www.server.com:443`, `[ff::f1]:4443`
-    pub addr: String,
+    pub addr: SocksAddr,
     /// Server name, must be the same as the server jls_upstream
     /// domain name
     pub server_name: String,
@@ -804,6 +806,10 @@ pub struct ShadowQuicClientCfg {
     /// Used for server addr resolving.
     #[cfg(feature = "dns-server")]
     pub addr_resolver: Option<String>,
+
+    /// Dns Strategy for server address resolution
+    #[serde(default)]
+    pub addr_dns_strategy: DnsStrategy,
 
     /// Optional TLS 1.3 cipher suite preference.
     /// If unset, use the crypto provider's default preference order.

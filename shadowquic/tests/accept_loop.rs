@@ -58,7 +58,7 @@ fn client(server_addr: SocketAddr, password: &str, alpn: Vec<String>) -> ShadowQ
     ShadowQuicClient::new(
         ShadowQuicClientCfg {
             tag: "outbound".into(),
-            addr: server_addr.to_string(),
+            addr: server_addr.into(),
             username: "user".into(),
             password: password.into(),
             server_name: "localhost".into(),

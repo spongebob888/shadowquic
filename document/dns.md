@@ -148,6 +148,15 @@ outbounds). This option does not change bootstrap resolution of a proxy
 server's own `addr`. Fake-IP services cannot be selected for outbound
 destination resolution.
 
+ShadowQUIC, SunnyQUIC, and SOCKS outbounds use `addr-dns-strategy` to select an
+IP address for the hostname in `addr`. It defaults to `prefer-ipv4`. The other
+values are `prefer-ipv6`, `ipv4-only`, and `ipv6-only`. The `prefer-*` modes
+fall back to the other family when needed; the `*-only` modes fail if DNS
+returns no addresses of the requested family. Literal IP addresses, SunnyQUIC
+`extra-paths`, and relay addresses returned by SOCKS UDP ASSOCIATE are
+unaffected. This works with the system resolver or with a DNS service
+selected by `addr-resolver`.
+
 The positive DNS cache is owned by the manager and holds up to 4,096
 responses shared by non-fake-IP resolvers in that manager unless
 `bypass-cache: true` is set on a service. Bypassing leaves existing shared

@@ -7,6 +7,7 @@ outbounds:
     type: shadowquic
     half-close-timeout: 60000 # TCP inactivity after either source reaches EOF, in ms; default 60000, 0 disables
     addr: "127.0.0.1:1443"
+    # addr-dns-strategy: prefer-ipv4 # Applies when addr uses a hostname.
     username: "admin"
     password: "hello"
     server-name: "cloudflare.com" # must be the same as jls_upstream in server
