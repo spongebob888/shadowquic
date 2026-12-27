@@ -8,7 +8,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::{
     config::SunnyQuicServerCfg,
     error::SResult,
-    quic::{QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
+    quic::{FecConn, QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
 };
 
 #[derive(Clone)]
@@ -124,6 +124,8 @@ impl QuicConnection for Connection {
         unimplemented!()
     }
 }
+
+impl FecConn for Connection {}
 
 #[async_trait]
 impl QuicServer for EndServer {

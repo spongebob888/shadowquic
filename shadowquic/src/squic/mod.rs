@@ -27,6 +27,7 @@ use tracing::{Instrument, Level, debug, error, event, info, trace};
 
 use crate::{
     AnyUdpRecv, AnyUdpSend, UdpSend, UdpSendExt,
+    config::FecDirectionCfg,
     error::{SError, SResult},
     msgs::{
         SDecode, SEncode,
@@ -35,7 +36,7 @@ use crate::{
             ConnStats, FECStats, SQPacketDatagramHeader, SQReq, SQUdpControlHeader, SunnyCredential,
         },
     },
-    quic::QuicConnection,
+    quic::{QuicConnection, SQConnTrait},
 };
 
 pub mod inbound;
@@ -80,6 +81,175 @@ impl<T: QuicConnection> SQConn<T> {
             bg_tasks: Default::default(),
         }))
     }
+}
+
+impl<T: SQConnTrait> SQConn<T> {
+    pub(crate) fn start_initial_adaptive_fec(&self, tx: Option<FecDirectionCfg>) {
+        if let Some(tx) = tx.filter(|tx| tx.is_initial() && tx.adaptive)
+            && let Some((n, k)) = tx.resolved_dimensions()
+        {
+            self.start_adaptive_fec(n, k, Duration::from_millis(*tx.effective_flush_timeout()));
+        }
+    }
+
+    /// Adjust the local TX repair count without renegotiating the code or the RX direction.
+    fn start_adaptive_fec(&self, n: u8, k: u8, flush_timeout: Duration) {
+        let max_repairs = n.saturating_sub(k);
+        if max_repairs <= 1 {
+            return;
+        }
+
+        // Do not keep the connection alive just to sample it.
+        let conn = Arc::downgrade(&self.0);
+        tokio::spawn(
+            async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(2));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut control = AdaptiveFecControl::new();
+                let mut repairs = max_repairs;
+                loop {
+                    interval.tick().await;
+                    let Some(conn) = conn.upgrade().filter(|c| c.conn.close_reason().is_none())
+                    else {
+                        break;
+                    };
+                    let (Some(path), Some(_fec)) =
+                        (conn.conn.get_conn_stats(), conn.conn.get_fec_stats())
+                    else {
+                        break;
+                    };
+                    if !control.on_tick(path.sent_packets, path.lost_packets) {
+                        continue;
+                    }
+                    let next = control.repair_count(k, n);
+                    if next != repairs {
+                        if let Err(error) =
+                            conn.conn
+                                .enable_fec_transmit(n, k, flush_timeout, Some(next))
+                        {
+                            debug!(
+                                event = "fec:adaptive_update_failed",
+                                ?error,
+                                "unable to change FEC repair count"
+                            );
+                            break;
+                        }
+                        debug!(
+                            event = "fec:adaptive_updated",
+                            previous = repairs,
+                            repair_symbols = next,
+                            packet_loss = control.packet_loss(),
+                            "changed FEC repair count"
+                        );
+                        repairs = next;
+                    }
+                }
+            }
+            .in_current_span(),
+        );
+    }
+}
+
+struct AdaptiveFecControl {
+    packet_loss: f32,
+    baseline: Option<(u64, u64)>,
+}
+
+impl AdaptiveFecControl {
+    fn new() -> Self {
+        Self {
+            packet_loss: 0.0,
+            baseline: None,
+        }
+    }
+
+    /// Return whether this tick produced a new loss estimate.
+    fn on_tick(&mut self, sent: u64, lost: u64) -> bool {
+        const MIN_DELTA: u64 = 50;
+        const ALPHA_UP: f32 = 0.2;
+        const ALPHA_DOWN: f32 = 0.05;
+
+        let sample = (sent, lost);
+        let Some((last_sent, last_lost)) = self.baseline else {
+            self.baseline = Some(sample);
+            return false;
+        };
+        if sent < last_sent || lost < last_lost {
+            self.baseline = Some(sample);
+            return false;
+        }
+        let delta_sent = sent - last_sent;
+        // Accumulate small samples across ticks while FEC is active.
+        if delta_sent < MIN_DELTA {
+            return false;
+        }
+        self.baseline = Some(sample);
+        // QUIC may report packets from an earlier window as lost in this one.
+        debug_assert!(lost >= last_lost);
+        let delta_lost = lost - last_lost;
+        let rate_sample = delta_lost as f32 / delta_sent as f32;
+        let alpha = if rate_sample > self.packet_loss {
+            ALPHA_UP
+        } else {
+            ALPHA_DOWN
+        };
+        self.packet_loss += alpha * (rate_sample - self.packet_loss);
+        true
+    }
+
+    fn packet_loss(&self) -> f32 {
+        self.packet_loss
+    }
+
+    fn repair_count(&self, k: u8, n: u8) -> u8 {
+        (1.1 * self.packet_loss() * f32::from(n))
+            .ceil()
+            .clamp(1.0, f32::from(n - k)) as u8
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn adaptive_fec_smooths_loss_and_bounds_repair_counts() {
+    let mut control = AdaptiveFecControl::new();
+    assert!(!control.on_tick(100, 20));
+    assert_eq!(control.repair_count(64, 100), 1);
+
+    assert!(control.on_tick(200, 60));
+    assert!((control.packet_loss() - 0.08).abs() < 1e-6);
+    assert_eq!(control.repair_count(64, 100), 9);
+    assert_eq!(control.repair_count(95, 100), 5);
+
+    assert!(control.on_tick(300, 60));
+    assert!((control.packet_loss() - 0.076).abs() < 1e-6);
+}
+
+#[cfg(test)]
+#[test]
+fn adaptive_fec_accumulates_small_samples_without_reusing_consumed_counters() {
+    let mut control = AdaptiveFecControl::new();
+    assert!(!control.on_tick(100, 20));
+    assert!(!control.on_tick(130, 30));
+    assert!(control.on_tick(150, 40));
+    assert!((control.packet_loss() - 0.08).abs() < 1e-6);
+
+    assert!(!control.on_tick(190, 45));
+    assert!(control.on_tick(200, 45));
+    assert!((control.packet_loss() - 0.084).abs() < 1e-6);
+}
+
+#[cfg(test)]
+#[test]
+fn adaptive_fec_skips_idle_ticks_and_rebases_after_counter_resets() {
+    let mut control = AdaptiveFecControl::new();
+    assert!(!control.on_tick(100, 20));
+    assert!(!control.on_tick(100, 20));
+    assert!(!control.on_tick(110, 20));
+    assert!(!control.on_tick(0, 0));
+    assert_eq!(control.packet_loss(), 0.0);
+
+    assert!(control.on_tick(50, 50));
+    assert!((control.packet_loss() - 0.2).abs() < 1e-6);
 }
 
 impl<T: QuicConnection> Deref for SQConn<T> {

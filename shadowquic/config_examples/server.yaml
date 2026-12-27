@@ -18,8 +18,10 @@ inbounds:
     # fec:
     #   tx:
     #     enable: true # allow server-to-client FEC and accept the client's rx parameters
+    #     adaptive: false # opt in to adaptive transmit repairs when client fec.rx also opts in
     #   rx:
     #     enable: true # allow client-to-server FEC and accept the client's tx parameters
+    #     adaptive: false # accept adaptive repairs when client fec.tx also opts in
     # To pin a direction's dimensions, set n and k or use redundancy instead of k.
     # For initial: true, set n explicitly and match the peer's opposite direction.
 outbounds:

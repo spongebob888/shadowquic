@@ -224,6 +224,11 @@ async fn negotiate_fec_with_initial<C: SQConnTrait>(
     let resp = advertise_fec(sq_conn, param).await?;
     if let Ok(ack) = &resp {
         ack.validate().map_err(|_| SError::ProtocolViolation)?;
+        if (ack.tx_n > 0 && ack.tx_adaptive != 0 && param.tx_adaptive == 0)
+            || (ack.rx_n > 0 && ack.rx_adaptive != 0 && param.rx_adaptive == 0)
+        {
+            return Err(SError::ProtocolViolation);
+        }
         if ack.rx_n > 0 && (ack.rx_n != param.rx_n || ack.rx_k != param.rx_k) {
             return Err(SError::ProtocolViolation);
         }
@@ -236,14 +241,14 @@ async fn negotiate_fec_with_initial<C: SQConnTrait>(
                 return Err(SError::ProtocolViolation);
             }
             if ack.tx_n > 0 {
+                let flush_timeout = Duration::from_millis(ack.tx_flush_timeout.into());
                 sq_conn
                     .conn
-                    .enable_fec_transmit(
-                        ack.tx_n,
-                        ack.tx_k,
-                        Duration::from_millis(ack.tx_flush_timeout as u64),
-                    )
+                    .enable_fec_transmit(ack.tx_n, ack.tx_k, flush_timeout, None)
                     .map_err(|_| SError::ProtocolViolation)?;
+                if ack.tx_adaptive != 0 {
+                    sq_conn.start_adaptive_fec(ack.tx_n, ack.tx_k, flush_timeout);
+                }
             }
         }
     }
@@ -259,14 +264,18 @@ pub(crate) async fn apply_client_fec_negotiation<C: SQConnTrait>(
     let rx_already_initial = fec.rx.is_some_and(|d| d.is_initial());
     match negotiate_fec_with_initial(sq_conn, param, tx_already_initial, rx_already_initial).await {
         Ok(Ok(ack)) => {
+            let tx_adaptive = ack.tx_adaptive != 0;
+            let rx_adaptive = ack.rx_adaptive != 0;
             if ack.has_any_enabled() {
                 info!(
                     event = "fec:negotiated",
                     tx_n = ack.tx_n,
                     tx_k = ack.tx_k,
+                    tx_adaptive = tx_adaptive,
                     tx_flush_ms = ack.tx_flush_timeout,
                     rx_n = ack.rx_n,
                     rx_k = ack.rx_k,
+                    rx_adaptive = rx_adaptive,
                     rx_flush_ms = ack.rx_flush_timeout,
                     "negotiated FEC parameters"
                 );

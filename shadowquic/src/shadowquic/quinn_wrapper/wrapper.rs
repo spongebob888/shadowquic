@@ -188,8 +188,15 @@ impl FecConn for Connection {
             .map_err(|e| SQExtError::Other(e.to_string()))?;
         Connection::arm_fec_receive(self, cfg).map_err(|e| SQExtError::Other(e.to_string()))
     }
-    fn enable_fec_transmit(&self, n: u8, k: u8, flush_timeout: Duration) -> Result<(), SQExtError> {
+    fn enable_fec_transmit(
+        &self,
+        n: u8,
+        k: u8,
+        flush_timeout: Duration,
+        repair_symbols: Option<u8>,
+    ) -> Result<(), SQExtError> {
         let cfg = quinn::FecConfig::new(n, k, flush_timeout)
+            .and_then(|cfg| cfg.with_repair_symbols(repair_symbols))
             .map_err(|e| SQExtError::Other(e.to_string()))?;
         Connection::enable_fec_transmit(self, cfg).map_err(|e| SQExtError::Other(e.to_string()))
     }

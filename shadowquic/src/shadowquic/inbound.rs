@@ -241,8 +241,10 @@ impl ShadowQuicServer {
         let user = incom
             .authed_user()
             .ok_or(SError::SunnyAuthError("User not authenticated".into()))?;
+        let inner = SQConn::new(incom, SetOnce::new_with(Some(Ok(user.clone()))));
+        inner.start_initial_adaptive_fec(fec_cfg.as_ref().and_then(|fec| fec.tx));
         let sq_conn = SQServerConn {
-            inner: SQConn::new(incom, SetOnce::new_with(Some(Ok(user.clone())))),
+            inner,
             users: Arc::new(Default::default()),
             user_manager: Some(user_manager),
             fec_cfg,

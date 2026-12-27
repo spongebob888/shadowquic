@@ -113,6 +113,7 @@ fn server_accept_any_dir() -> FecDirectionCfg {
     FecDirectionCfg {
         enable: true,
         initial: false,
+        adaptive: false,
         n: None,
         k: None,
         redundancy: None,
@@ -124,6 +125,7 @@ fn disabled_dir() -> FecDirectionCfg {
     FecDirectionCfg {
         enable: false,
         initial: false,
+        adaptive: false,
         n: None,
         k: None,
         redundancy: None,
@@ -175,13 +177,16 @@ fn client_cfg(addr: SocketAddr, fec: Option<FecCfg>) -> ShadowQuicClientCfg {
 
 #[tokio::test]
 async fn fec_negotiation_accepts_rejects_and_forbids_mutation() {
-    // 1. Server with both tx and rx enabled for negotiation (no fixed n/k) accepts asymmetric client parameters.
+    // The server accepts asymmetric dimensions and opts in to adaptive client TX only.
     let srv_addr = unused_udp_addr();
     let sq_server = ShadowQuicServer::new(server_cfg(
         srv_addr,
         Some(FecCfg {
             tx: Some(server_accept_any_dir()),
-            rx: Some(server_accept_any_dir()),
+            rx: Some(FecDirectionCfg {
+                adaptive: true,
+                ..server_accept_any_dir()
+            }),
         }),
     ))
     .await
@@ -219,20 +224,26 @@ async fn fec_negotiation_accepts_rejects_and_forbids_mutation() {
     .unwrap();
     assert!(matches!(bad, Err(SQExtError::Other(_))));
 
-    // Valid asymmetric negotiation succeeds and echoes client-perspective parameters.
+    // An unaccepted adaptive flag falls back to fixed-rate FEC for that direction.
     let desired = FECParameter {
         version: FEC_PARAMETER_VERSION,
         tx_n: 10,
         tx_k: 8,
-        tx_adaptive: 0,
+        tx_adaptive: 1,
         tx_flush_timeout: 15,
         rx_n: 6,
         rx_k: 4,
-        rx_adaptive: 0,
+        rx_adaptive: 1,
         rx_flush_timeout: 20,
     };
     let res = negotiate_fec(&conn, desired).await.unwrap();
-    assert_eq!(res, Ok(desired));
+    assert_eq!(
+        res,
+        Ok(FECParameter {
+            rx_adaptive: 0,
+            ..desired
+        })
+    );
 
     // Once negotiated, changing parameters or turning FEC off on the same connection is forbidden.
     let change = advertise_fec(
@@ -271,6 +282,74 @@ async fn fec_negotiation_accepts_rejects_and_forbids_mutation() {
 }
 
 #[tokio::test]
+async fn adaptive_fec_uses_fewer_repairs_on_a_clean_path() {
+    for initial in [false, true] {
+        let echo_addr = spawn_udp_echo().await;
+        let direction = FecDirectionCfg {
+            initial,
+            adaptive: true,
+            n: Some(8),
+            k: Some(4),
+            flush_timeout: Some(20.into()),
+            ..server_accept_any_dir()
+        };
+        let sq_server = ShadowQuicServer::new(server_cfg(
+            "127.0.0.1:0".parse().unwrap(),
+            Some(FecCfg {
+                tx: Some(direction),
+                rx: Some(direction),
+            }),
+        ))
+        .await
+        .unwrap();
+        let srv_addr = sq_server.endpoint.local_addr().unwrap();
+        let server_mgr = Manager::single(Box::new(sq_server), Arc::new(DirectOut::default()));
+        let server_task = tokio::spawn(server_mgr.run());
+        let client = ShadowQuicClient::new(
+            client_cfg(
+                srv_addr,
+                Some(FecCfg {
+                    tx: Some(direction),
+                    rx: Some(direction),
+                }),
+            ),
+            Arc::new(ResolverManager::new()),
+        );
+
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let conn = client.get_conn().await.unwrap();
+            let bind_addr = "0.0.0.0:0".parse::<SocketAddr>().unwrap().into();
+            let dst_addr = SocksAddr::from(echo_addr);
+            let (send, mut recv) = associate_udp(&conn, bind_addr, false).await.unwrap();
+            let payload = Bytes::from_static(&[0; 700]);
+            loop {
+                for _ in 0..16 {
+                    send.send((payload.clone(), dst_addr.clone()))
+                        .await
+                        .unwrap();
+                    assert_eq!(recv.recv().await.unwrap().0, payload);
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                }
+                // A fixed RS(8,4) block always sends as many repairs as sources, even
+                // when shortened. Allow for the current unsealed/unsent block.
+                let local = conn.stats().fec;
+                if local.repairs_tx + 8 < local.sources_tx {
+                    let peer = get_peer_fec_stats(&conn).await.unwrap().unwrap();
+                    if peer.tx_repair_symbols + 8 < peer.tx_source_symbols {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("adaptive FEC did not reduce both repair rates (initial={initial})")
+        });
+        server_task.abort();
+    }
+}
+
+#[tokio::test]
 async fn negotiated_fec_recovers_lost_udp_datagrams_in_both_directions() {
     let echo_addr = spawn_udp_echo().await;
     let srv_addr = unused_udp_addr();
@@ -306,6 +385,7 @@ async fn negotiated_fec_recovers_lost_udp_datagrams_in_both_directions() {
                 rx: Some(FecDirectionCfg {
                     enable: true,
                     initial: false,
+                    adaptive: false,
                     n: Some(4),
                     k: Some(3),
                     redundancy: None,
@@ -414,6 +494,7 @@ async fn initial_predetermined_fec_recovers_lost_udp_datagrams_with_asymmetric_p
     let c2s = FecDirectionCfg {
         enable: true,
         initial: true,
+        adaptive: false,
         n: Some(4),
         k: Some(3),
         redundancy: None,
@@ -422,6 +503,7 @@ async fn initial_predetermined_fec_recovers_lost_udp_datagrams_with_asymmetric_p
     let s2c = FecDirectionCfg {
         enable: true,
         initial: true,
+        adaptive: false,
         n: Some(5),
         k: None,
         redundancy: Some(0.4),
@@ -511,6 +593,7 @@ async fn mixed_initial_and_negotiated_directions_recover_lost_datagrams() {
     let c2s_initial = FecDirectionCfg {
         enable: true,
         initial: true,
+        adaptive: false,
         n: Some(4),
         k: Some(3),
         redundancy: None,
@@ -538,6 +621,7 @@ async fn mixed_initial_and_negotiated_directions_recover_lost_datagrams() {
                 rx: Some(FecDirectionCfg {
                     enable: true,
                     initial: false, // negotiated server->client
+                    adaptive: false,
                     n: Some(5),
                     k: Some(3),
                     redundancy: None,
@@ -661,6 +745,7 @@ async fn fec_negotiation_supports_independent_direction_disable_and_0rtt_resumpt
             tx: Some(FecDirectionCfg {
                 enable: true,
                 initial: false,
+                adaptive: false,
                 n: Some(4),
                 k: Some(3),
                 redundancy: None,

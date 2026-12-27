@@ -131,6 +131,7 @@ pub trait FecConn {
         _n: u8,
         _k: u8,
         _flush_timeout: Duration,
+        _repair_symbols: Option<u8>,
     ) -> Result<(), SQExtError> {
         Err(SQExtError::NotAvailable)
     }

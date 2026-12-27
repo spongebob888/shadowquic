@@ -73,29 +73,39 @@ impl FecCfg {
 
     /// Build a client-perspective [`crate::msgs::squic::FECParameter`] from a client [`FecCfg`].
     pub fn to_client_fec_parameter(&self) -> crate::msgs::squic::FECParameter {
-        let (tx_n, tx_k, tx_flush_timeout) = self
+        let (tx_n, tx_k, tx_adaptive, tx_flush_timeout) = self
             .tx
             .and_then(|d| {
                 let (n, k) = d.resolved_dimensions()?;
-                Some((n, k, d.effective_flush_timeout_ms_u32()))
+                Some((
+                    n,
+                    k,
+                    u8::from(d.adaptive),
+                    d.effective_flush_timeout_ms_u32(),
+                ))
             })
-            .unwrap_or((0, 0, 0));
-        let (rx_n, rx_k, rx_flush_timeout) = self
+            .unwrap_or((0, 0, 0, 0));
+        let (rx_n, rx_k, rx_adaptive, rx_flush_timeout) = self
             .rx
             .and_then(|d| {
                 let (n, k) = d.resolved_dimensions()?;
-                Some((n, k, d.effective_flush_timeout_ms_u32()))
+                Some((
+                    n,
+                    k,
+                    u8::from(d.adaptive),
+                    d.effective_flush_timeout_ms_u32(),
+                ))
             })
-            .unwrap_or((0, 0, 0));
+            .unwrap_or((0, 0, 0, 0));
         crate::msgs::squic::FECParameter {
             version: crate::msgs::squic::FEC_PARAMETER_VERSION,
             tx_n,
             tx_k,
-            tx_adaptive: 0,
+            tx_adaptive,
             tx_flush_timeout,
             rx_n,
             rx_k,
-            rx_adaptive: 0,
+            rx_adaptive,
             rx_flush_timeout,
         }
     }
@@ -111,6 +121,10 @@ pub struct FecDirectionCfg {
     /// Requires explicit `n` and either `k` or `redundancy`, with the resulting dimensions
     /// matching the peer's opposite direction. Defaults to `false`.
     pub initial: bool,
+    /// Allow adaptive transmit repair counts, or accept them for receive. Defaults to `false`.
+    /// In negotiated mode, both peers must opt in for this direction. With initial FEC, both
+    /// peers must be configured in advance.
+    pub adaptive: bool,
     /// Total codeword length `N` (`0` disables FEC in this direction; otherwise `2..=255`).
     /// If neither `n` nor `redundancy` is set, a server accepts the client's advertised
     /// dimensions during negotiation, and a client defaults to `RS(255, 233)`.
@@ -118,7 +132,7 @@ pub struct FecDirectionCfg {
     /// Source block length `K` (`1 <= k < n` when `n > 0`). Specify with `n` or use
     /// `redundancy` instead.
     pub k: Option<u8>,
-    /// Target fraction of repair symbols in a full block (`1 - k / n`), in `[0.0, 1.0)`.
+    /// Fraction of repair symbols in a full block at the maximum rate (`1 - k / n`), in `[0.0, 1.0)`.
     /// For example, `0.1` targets 10% of all symbols as repair symbols. Positive fractions
     /// derive `k` as `round(n * (1 - redundancy))`, clamped to `1..=n-1`, with `n` defaulting
     /// to `255` for negotiation. A zero fraction disables this direction. Cannot be used with `k`.
@@ -134,6 +148,7 @@ impl Default for FecDirectionCfg {
         Self {
             enable: default_fec_enable(),
             initial: false,
+            adaptive: false,
             n: Some(default_fec_n()),
             k: Some(default_fec_k()),
             redundancy: None,
@@ -264,14 +279,22 @@ impl FecDirectionCfg {
 enum FecDirectionField {
     Enable,
     Initial,
+    Adaptive,
     N,
     K,
     Redundancy,
     FlushTimeout,
 }
 
-const FEC_DIRECTION_FIELDS: &[&str] =
-    &["enable", "initial", "n", "k", "redundancy", "flush-timeout"];
+const FEC_DIRECTION_FIELDS: &[&str] = &[
+    "enable",
+    "initial",
+    "adaptive",
+    "n",
+    "k",
+    "redundancy",
+    "flush-timeout",
+];
 
 impl<'de> Deserialize<'de> for FecDirectionField {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -281,7 +304,9 @@ impl<'de> Deserialize<'de> for FecDirectionField {
             type Value = FecDirectionField;
 
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("`enable`, `initial`, `n`, `k`, `redundancy`, or `flush-timeout`")
+                f.write_str(
+                    "`enable`, `initial`, `adaptive`, `n`, `k`, `redundancy`, or `flush-timeout`",
+                )
             }
 
             fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
@@ -296,6 +321,7 @@ impl<'de> Deserialize<'de> for FecDirectionField {
                 match v {
                     "enable" => Ok(FecDirectionField::Enable),
                     "initial" => Ok(FecDirectionField::Initial),
+                    "adaptive" => Ok(FecDirectionField::Adaptive),
                     "n" => Ok(FecDirectionField::N),
                     "k" => Ok(FecDirectionField::K),
                     "redundancy" => Ok(FecDirectionField::Redundancy),
@@ -335,6 +361,7 @@ impl<'de> Deserialize<'de> for FecDirectionCfg {
 
                 let mut enable: Option<bool> = None;
                 let mut initial: Option<bool> = None;
+                let mut adaptive: Option<bool> = None;
                 let mut n: Option<u8> = None;
                 let mut k: Option<u8> = None;
                 let mut redundancy: Option<f64> = None;
@@ -353,6 +380,12 @@ impl<'de> Deserialize<'de> for FecDirectionCfg {
                                 return Err(A::Error::duplicate_field("initial"));
                             }
                             initial = Some(map.next_value()?);
+                        }
+                        FecDirectionField::Adaptive => {
+                            if adaptive.is_some() {
+                                return Err(A::Error::duplicate_field("adaptive"));
+                            }
+                            adaptive = Some(map.next_value()?);
                         }
                         FecDirectionField::N => {
                             if n.is_some() {
@@ -384,6 +417,7 @@ impl<'de> Deserialize<'de> for FecDirectionCfg {
                 let cfg = FecDirectionCfg {
                     enable: enable.unwrap_or_else(default_fec_enable),
                     initial: initial.unwrap_or(false),
+                    adaptive: adaptive.unwrap_or(false),
                     n,
                     k,
                     redundancy,
@@ -955,6 +989,7 @@ fec:
                 Some(FecDirectionCfg {
                     enable: true,
                     initial: true,
+                    adaptive: false,
                     n: Some(255),
                     k: Some(233),
                     redundancy: None,
@@ -967,6 +1002,7 @@ fec:
                 Some(FecDirectionCfg {
                     enable: false,
                     initial: false,
+                    adaptive: false,
                     n: Some(128),
                     k: Some(112),
                     redundancy: None,
@@ -1044,21 +1080,25 @@ outbounds:
 
     #[test]
     fn fec_advertises_directional_redundancy_with_default_n() {
-        let yaml =
-            format!("{CLIENT}fec:\n  tx:\n    redundancy: 0.1\n  rx:\n    redundancy: 0.4\n");
+        let yaml = format!(
+            "{CLIENT}fec:\n  tx:\n    adaptive: true\n    redundancy: 0.1\n  rx:\n    redundancy: 0.4\n"
+        );
         let client: ShadowQuicClientCfg = serde_saphyr::from_str(&yaml).unwrap();
         let fec = client.fec.unwrap();
         assert!(fec.needs_client_negotiation());
         let params = fec.to_client_fec_parameter();
         assert_eq!((params.tx_n, params.tx_k), (255, 230));
         assert_eq!((params.rx_n, params.rx_k), (255, 153));
+        assert_eq!((params.tx_adaptive, params.rx_adaptive), (1, 0));
         params.validate().unwrap();
     }
 
     #[test]
     fn fec_zero_redundancy_disables_the_direction() {
-        let fec: FecCfg =
-            serde_saphyr::from_str("tx: {enable: true, initial: true, redundancy: 0}").unwrap();
+        let fec: FecCfg = serde_saphyr::from_str(
+            "tx: {enable: true, initial: true, adaptive: true, redundancy: 0}",
+        )
+        .unwrap();
         let tx = fec.tx.unwrap();
         assert!(!tx.is_enabled());
         assert!(!tx.is_initial());
@@ -1105,6 +1145,7 @@ outbounds:
             "fec:\n  tx:\n    n: 10\n    k: 8\n    redundancy: 0.25\n",
             "fec:\n  tx:\n    initial: true\n    redundancy: 0.25\n",
             "fec:\n  rx:\n    redundancy: 0.2\n    redundancy: 0.3\n",
+            "fec:\n  tx:\n    adaptive: true\n    adaptive: false\n",
             "fec:\n  tx:\n    enable: true\n    initial: true\n",
             "fec:\n  tx:\n    enable: true\n    initial: true\n    n: 0\n    k: 0\n",
             "fec:\n  tx:\n    n: 255\n    k: 233\n    extra: 1\n",

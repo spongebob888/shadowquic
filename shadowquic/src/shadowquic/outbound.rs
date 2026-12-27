@@ -84,6 +84,7 @@ impl ShadowQuicClient {
             quic_conn,
             SetOnce::new_with(Some(Ok(self.config.username.clone()))),
         );
+        conn.start_initial_adaptive_fec(self.config.fec.as_ref().and_then(|fec| fec.tx));
 
         let conn_clone = conn.clone();
         let mut task = tokio::task::JoinSet::new();

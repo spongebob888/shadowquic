@@ -358,26 +358,36 @@ impl<C: SQConnTrait> SQServerConn<C> {
                     return Ok(());
                 }
 
-                if enable_tx
-                    && let Err(err) = self.inner.conn.enable_fec_transmit(
-                        rx_n,
-                        rx_k,
-                        Duration::from_millis(rx_flush_timeout as u64),
-                    )
-                {
-                    Err::<FECParameter, SQExtError>(err).encode(send).await?;
-                    return Ok(());
+                let tx_adaptive = u8::from(
+                    tx_n > 0 && req.tx_adaptive != 0 && server_rx.is_some_and(|rx| rx.adaptive),
+                );
+                let rx_adaptive = u8::from(
+                    rx_n > 0 && req.rx_adaptive != 0 && server_tx.is_some_and(|tx| tx.adaptive),
+                );
+                if enable_tx {
+                    let flush_timeout = Duration::from_millis(rx_flush_timeout.into());
+                    if let Err(err) =
+                        self.inner
+                            .conn
+                            .enable_fec_transmit(rx_n, rx_k, flush_timeout, None)
+                    {
+                        Err::<FECParameter, SQExtError>(err).encode(send).await?;
+                        return Ok(());
+                    }
+                    if rx_adaptive != 0 {
+                        self.inner.start_adaptive_fec(rx_n, rx_k, flush_timeout);
+                    }
                 }
 
                 let resp = FECParameter {
                     version: FEC_PARAMETER_VERSION,
                     tx_n,
                     tx_k,
-                    tx_adaptive: 0,
+                    tx_adaptive,
                     tx_flush_timeout,
                     rx_n,
                     rx_k,
-                    rx_adaptive: 0,
+                    rx_adaptive,
                     rx_flush_timeout,
                 };
                 *negotiated = Some(resp);
