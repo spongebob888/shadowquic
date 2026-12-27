@@ -2859,9 +2859,9 @@ dependencies = [
 
 [[package]]
 name = "quinn-jls"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f5eb67ef02af2ea768a124ae6dfe6e32166921f24f4dcea934ed1aaf43b28c6"
+checksum = "52aa3a3c812b34c76a192fdb4cb53cfefadb10cbf3b38cbed22e98387bbeecfe"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -2879,9 +2879,9 @@ dependencies = [
 
 [[package]]
 name = "quinn-proto-jls"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48eec4a59fc2666929c66f43fdad9012a2f78fec25969ecc60a84124149f3278"
+checksum = "2802e4886c9ea45db576a9085d37739a1c567012c31ca1656b83b846c58878e3"
 dependencies = [
  "aws-lc-rs",
  "bytes",
