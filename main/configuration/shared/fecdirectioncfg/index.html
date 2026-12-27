@@ -2026,6 +2026,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#adaptive" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>adaptive</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#n" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2306,6 +2317,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#adaptive" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>adaptive</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#n" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2390,6 +2412,14 @@
 <p>Enable predetermined FEC immediately at 1-RTT start without negotiation in this direction.
 Requires explicit <code>n</code> and either <code>k</code> or <code>redundancy</code>, with the resulting dimensions
 matching the peer's opposite direction. Defaults to <code>false</code>.</p>
+<h3 id="adaptive"><code>adaptive</code><a class="headerlink" href="#adaptive" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Type:</strong> <code>bool</code></li>
+<li><strong>Required:</strong> <strong>yes</strong></li>
+</ul>
+<p>Allow adaptive transmit repair counts, or accept them for receive. Defaults to <code>false</code>.
+In negotiated mode, both peers must opt in for this direction. With initial FEC, both
+peers must be configured in advance.</p>
 <h3 id="n"><code>n</code><a class="headerlink" href="#n" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Type:</strong> <code>u8</code> <em>(optional)</em></li>
@@ -2410,7 +2440,7 @@ dimensions during negotiation, and a client defaults to <code>RS(255, 233)</code
 <li><strong>Type:</strong> <code>f64</code> <em>(optional)</em></li>
 <li><strong>Required:</strong> no</li>
 </ul>
-<p>Target fraction of repair symbols in a full block (<code>1 - k / n</code>), in <code>[0.0, 1.0)</code>.
+<p>Fraction of repair symbols in a full block at the maximum rate (<code>1 - k / n</code>), in <code>[0.0, 1.0)</code>.
 For example, <code>0.1</code> targets 10% of all symbols as repair symbols. Positive fractions
 derive <code>k</code> as <code>round(n * (1 - redundancy))</code>, clamped to <code>1..=n-1</code>, with <code>n</code> defaulting
 to <code>255</code> for negotiation. A zero fraction disables this direction. Cannot be used with <code>k</code>.</p>
