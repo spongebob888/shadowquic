@@ -351,23 +351,13 @@ Here is the list of supported subcommands
 The response can be expressed by RUST data struct,```rust Result<ConnStats, SQExtError>```:
 ```rust
 pub struct ConnStats {
-    /// The length of the this data, 8+8+8+2+8*5=66
+    /// The length of the this data, 8+8+8+2=26
     pub len: u32,
     pub lost_packets: u64,
     pub sent_packets: u64,
     /// In unit of milliseconds
     pub rtt: f64,
     pub current_mtu: u16,
-    /// FEC source symbols received on the connection
-    pub rx_source_symbols: u64,
-    /// FEC source symbols reconstructed from repair symbols
-    pub rx_recovered_symbols: u64,
-    /// FEC repair symbols received on the connection
-    pub rx_repair_symbols: u64,
-    /// FEC source symbols sent on the connection
-    pub tx_source_symbols: u64,
-    /// FEC repair symbols sent on the connection
-    pub tx_repair_symbols: u64,
 }
 /// 1 byte tag for enum variant
 #[repr(u8)]
@@ -377,13 +367,13 @@ pub enum SQExtError {
 
 /// 1 byte tag for enum variant
 #[repr(u8)]
-pub enum Result<ConnStats, ExtError> {
+pub enum Result<ConnStats, SQExtError> {
   Ok(ConnStats)=0x0,
-  Err(ExtError)=0x1,
+  Err(SQExtError)=0x1,
 }
 ```
 
-Note that the length of `ConnStats` is encoded in u32 and prepended to the message content. The length field is mainly for future compatibility
+Note that the length of `ConnStats` is encoded in u32 and prepended to the message content. The length field is mainly for future compatibility: a decoder can skip unknown trailing bytes by length, so a legacy 66-byte payload that appends five `u64` FEC counters (`rx_source_symbols`, `rx_recovered_symbols`, `rx_repair_symbols`, `tx_source_symbols`, `tx_repair_symbols`) after `current_mtu` is still accepted and the extra counters are ignored. FEC counters are served by the `GetFECStats(0x1)` subcommand of `FEC(0x3)` instead.
 
 Here is the serialized bytes stream of response ```rust Ok(ConnStats)```
 
@@ -762,8 +752,12 @@ Reponse is given by ```rust Result<FECStats, SQExtError>```
   [8],
 )
 
-== Adaptive Redundancy(TO BE DONE)
-Sender can use shortening and puncture to change redundancy adaptively.
+== Adaptive Redundancy
+Sender can use shortening and puncture to change redundancy adaptively. When the
+`adaptive` flag of a direction is negotiated as nonzero, the sender of that direction
+adjusts its own transmit repair count `R_EFF` at runtime to track the measured packet
+loss. `N`, `K` are NOT changed. We leave the adaptive control algorithm to implementation-specific.
+
 
 == Encoding and Decoding Matrix
 
