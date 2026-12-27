@@ -24,7 +24,7 @@ use crate::{
             SQ_REQ_AUTHENTICATE, SQExtError, SQExtOpcode, SQReq, SunnyCredential, UserStats,
         },
     },
-    quic::QuicConnection,
+    quic::SQConnTrait,
     squic::wait_sunny_auth,
     utils::{dual_socket::ToCanonical, log::fetch_add_req_cnt},
 };
@@ -55,14 +55,14 @@ tokio::task_local! {
 }
 
 #[derive(Clone)]
-pub struct SQServerConn<C: QuicConnection> {
+pub struct SQServerConn<C: SQConnTrait> {
     pub inner: SQConn<C>,
     pub users: SunnyQuicUsers,
     pub user_manager: Option<Arc<dyn UserManager>>,
     pub fec_cfg: Option<FecCfg>,
     pub fec_negotiated: Arc<Mutex<Option<FECParameter>>>,
 }
-impl<C: QuicConnection> SQServerConn<C> {
+impl<C: SQConnTrait> SQServerConn<C> {
     pub async fn handle_connection(
         self: Arc<Self>,
         req_send: Sender<ProxyRequest>,
@@ -485,7 +485,7 @@ impl<C: QuicConnection> SQServerConn<C> {
     }
 }
 
-impl<C: QuicConnection> Stoppable for SQServerConn<C> {
+impl<C: SQConnTrait> Stoppable for SQServerConn<C> {
     fn stop(&self) {
         self.inner.conn.close(0, &[]);
     }

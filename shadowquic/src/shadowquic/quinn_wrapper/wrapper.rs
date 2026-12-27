@@ -47,7 +47,7 @@ use crate::{
     error::SResult,
     msgs::squic::{ConnStats, FECStats, SQExtError},
     quic::{
-        AuthedConn, MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection,
+        AuthedConn, FecConn, MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection,
         QuicErrorRepr::{self, QuicEndpointClosed},
         QuicServer,
     },
@@ -159,6 +159,10 @@ impl QuicConnection for Connection {
             current_mtu: stats.path.current_mtu,
         })
     }
+}
+
+#[async_trait]
+impl FecConn for Connection {
     fn get_fec_stats(&self) -> Option<FECStats> {
         let stats = self.stats().fec;
         Some(FECStats {

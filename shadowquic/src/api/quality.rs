@@ -3,7 +3,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     msgs::squic::{ConnStats, FECStats},
-    quic::QuicConnection,
+    quic::SQConnTrait,
     squic::{SQConnStats, outbound::SQClientConn},
 };
 
@@ -38,7 +38,7 @@ impl SQStatsTrait for crate::sunnyquic::outbound::SunnyQuicClient {
 }
 
 /// A busy connection cache may be reconnecting; never wait for network setup here.
-pub(crate) async fn cached_stats<C: QuicConnection>(
+pub(crate) async fn cached_stats<C: SQConnTrait>(
     cache: &Mutex<Option<SQClientConn<C>>>,
 ) -> Option<SQConnStats> {
     let conn = cache.try_lock().ok()?.as_ref()?.clone();
@@ -50,7 +50,7 @@ pub(crate) async fn cached_stats<C: QuicConnection>(
 
 /// Re-sample the connection past the throttle, then let go of the cache lock:
 /// only the handle is held while the peer answers.
-pub(crate) async fn refresh_stats<C: QuicConnection>(cache: &Mutex<Option<SQClientConn<C>>>) {
+pub(crate) async fn refresh_stats<C: SQConnTrait>(cache: &Mutex<Option<SQClientConn<C>>>) {
     let conn = match cache.try_lock() {
         Ok(cache) => cache.as_ref().cloned(),
         Err(_) => None,

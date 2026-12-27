@@ -14,7 +14,7 @@ use crate::{
     error::SError,
     msgs::squic::{SQExtError, SunnyCredential, UserStats},
     observe::Observer,
-    quic::{QuicConnection, QuicErrorRepr},
+    quic::{QuicErrorRepr, SQConnTrait},
     squic::inbound::{SQServerConn, SunnyQuicUsers, UserManager},
     sunnyquic::EndServer,
     utils::{dual_socket::ToCanonical, user_store},
@@ -245,7 +245,7 @@ impl SunnyQuicServer {
         );
     }
 
-    async fn handle_incoming<C: QuicConnection>(
+    async fn handle_incoming<C: SQConnTrait>(
         incom: C,
         req_sender: Sender<ProxyRequest>,
         user_hash: SunnyQuicUsers,

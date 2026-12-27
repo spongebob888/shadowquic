@@ -99,6 +99,20 @@ pub trait QuicConnection: Send + Sync + Clone + 'static {
     fn get_conn_stats(&self) -> Option<ConnStats> {
         None
     }
+}
+
+impl<T: QuicConnection> Stoppable for T {
+    fn stop(&self) {
+        self.close(0, b"stopped by user");
+    }
+}
+
+pub trait AuthedConn {
+    fn authed_user(&self) -> Option<String>;
+}
+
+#[async_trait::async_trait]
+pub trait FecConn {
     /// Return local FEC counters, or `None` if the backend doesn't expose them.
     fn get_fec_stats(&self) -> Option<FECStats> {
         None
@@ -122,15 +136,9 @@ pub trait QuicConnection: Send + Sync + Clone + 'static {
     }
 }
 
-impl<T: QuicConnection> Stoppable for T {
-    fn stop(&self) {
-        self.close(0, b"stopped by user");
-    }
-}
+pub trait SQConnTrait: QuicConnection + FecConn {}
 
-pub trait AuthedConn {
-    fn authed_user(&self) -> Option<String>;
-}
+impl<T: QuicConnection + FecConn> SQConnTrait for T {}
 
 #[derive(Error, Debug)]
 #[error(transparent)]

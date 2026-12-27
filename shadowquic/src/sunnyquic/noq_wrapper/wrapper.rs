@@ -40,7 +40,7 @@ use crate::{
         normalize_cipher_suite_preference,
     },
     error::{SError, SResult},
-    quic::{MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
+    quic::{FecConn, MAX_DATAGRAM_WINDOW, QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
     sunnyquic::{dynamic_cert::DynamicCertResolver, outbound::client_socket_factories},
     utils::socket_opt::SocketFactory,
 };
@@ -279,6 +279,8 @@ impl QuicConnection for Connection {
         })
     }
 }
+
+impl FecConn for Connection {}
 
 #[async_trait]
 impl QuicClient for EndClient {

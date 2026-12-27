@@ -13,7 +13,7 @@ use crate::{
     error::SError,
     msgs::squic::{SQExtError, UserStats},
     observe::Observer,
-    quic::{AuthedConn, QuicConnection, QuicErrorRepr::QuicEndpointClosed},
+    quic::{AuthedConn, QuicErrorRepr::QuicEndpointClosed, SQConnTrait},
     squic::inbound::{SQServerConn, UserManager},
     utils::{dual_socket::ToCanonical, user_store},
 };
@@ -232,7 +232,7 @@ impl ShadowQuicServer {
         );
     }
 
-    async fn handle_incoming<C: QuicConnection + AuthedConn>(
+    async fn handle_incoming<C: SQConnTrait + AuthedConn>(
         incom: C,
         req_sender: Sender<ProxyRequest>,
         user_manager: Arc<dyn UserManager>,

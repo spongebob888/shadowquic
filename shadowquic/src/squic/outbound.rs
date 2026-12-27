@@ -20,18 +20,18 @@ use crate::{
     ProxyRequest,
     error::SError,
     msgs::{SDecode, SEncode, socks5::SocksAddr, squic::SQReq},
-    quic::QuicConnection,
+    quic::{QuicConnection, SQConnTrait},
     squic::{handle_udp_recv_ctrl, handle_udp_send},
 };
 
 use super::{SQConn, SQConnStats, inbound::Unsplit};
 
 #[derive(Clone)]
-pub struct SQClientConn<C: QuicConnection> {
+pub struct SQClientConn<C: SQConnTrait> {
     pub sq_conn: SQConn<C>,
     pub bg_task: Arc<JoinSet<SResult<()>>>,
 }
-impl<T: QuicConnection> Deref for SQClientConn<T> {
+impl<T: SQConnTrait> Deref for SQClientConn<T> {
     type Target = SQConn<T>;
 
     fn deref(&self) -> &Self::Target {
@@ -41,7 +41,7 @@ impl<T: QuicConnection> Deref for SQClientConn<T> {
 
 /// Handling a proxy request and starting proxy task with given squic connection
 #[hotpath::measure]
-pub async fn handle_request<C: QuicConnection>(
+pub async fn handle_request<C: SQConnTrait>(
     req: ProxyRequest,
     conn: SQConn<C>,
     over_stream: bool,
@@ -194,14 +194,14 @@ pub async fn advertise_fec<C: QuicConnection>(
 
 /// Arm local RX FEC (if requested), advertise TX/RX parameters to the server,
 /// and enable local TX FEC for any direction accepted by the server.
-pub async fn negotiate_fec<C: QuicConnection>(
+pub async fn negotiate_fec<C: SQConnTrait>(
     sq_conn: &SQConn<C>,
     param: FECParameter,
 ) -> SResult<Result<FECParameter, SQExtError>> {
     negotiate_fec_with_initial(sq_conn, param, false, false).await
 }
 
-async fn negotiate_fec_with_initial<C: QuicConnection>(
+async fn negotiate_fec_with_initial<C: SQConnTrait>(
     sq_conn: &SQConn<C>,
     param: FECParameter,
     tx_already_initial: bool,
@@ -250,7 +250,7 @@ async fn negotiate_fec_with_initial<C: QuicConnection>(
     Ok(resp)
 }
 
-pub(crate) async fn apply_client_fec_negotiation<C: QuicConnection>(
+pub(crate) async fn apply_client_fec_negotiation<C: SQConnTrait>(
     sq_conn: &SQConn<C>,
     fec: &FecCfg,
 ) -> SResult<()> {
@@ -375,10 +375,7 @@ async fn send_user_extension<C: QuicConnection, R: SDecode>(
 /// `force` skips the 10s throttle, so a caller that needs the freshest sample
 /// available (API probe) is not handed one taken before its own round trip. It
 /// still yields to a refresh already in flight.
-pub(crate) async fn print_stats<C: QuicConnection>(
-    sq_conn: &SQConn<C>,
-    force: bool,
-) -> SResult<()> {
+pub(crate) async fn print_stats<C: SQConnTrait>(sq_conn: &SQConn<C>, force: bool) -> SResult<()> {
     let Ok(_refresh) = sq_conn.stats_refresh.try_lock() else {
         return Ok(()); // if we can't get the lock, it means another task is already printing stats, so we skip this one.
     };
