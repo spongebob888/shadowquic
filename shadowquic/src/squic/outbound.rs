@@ -393,39 +393,45 @@ pub(crate) async fn print_stats<C: SQConnTrait>(sq_conn: &SQConn<C>, force: bool
     let uplink = sq_conn.get_conn_stats().ok_or(SError::ProtocolUnimpl)?;
     log_conn_stats(&uplink, "uplink");
 
-    let downlink =
-        match tokio::time::timeout(Duration::from_secs(10), get_peer_conn_stats(sq_conn)).await {
-            Ok(Ok(Ok(stats))) => stats,
-            _ => {
-                trace!(
-                    event = "recovery:peer_metrics_unavailable",
-                    "failed to get peer conn stats. Api may not be implemented"
-                );
-                return Err(SError::ProtocolUnimpl);
-            }
+    let refresh_conn_stats = async {
+        let Ok(Ok(Ok(downlink))) =
+            tokio::time::timeout(Duration::from_secs(10), get_peer_conn_stats(sq_conn)).await
+        else {
+            trace!(
+                event = "recovery:peer_metrics_unavailable",
+                "failed to get peer conn stats. Api may not be implemented"
+            );
+            return Err(SError::ProtocolUnimpl);
         };
-    log_conn_stats(&downlink, "downlink");
+        log_conn_stats(&downlink, "downlink");
+        *sq_conn.stats.lock().await = Some(SQConnStats {
+            uplink,
+            downlink,
+            fec_local: sq_conn.get_fec_stats(),
+            fec_remote: None,
+            time: Instant::now(),
+            birth_time: sq_conn.birth_time,
+        });
+        Ok(())
+    };
 
-    *sq_conn.stats.lock().await = Some(SQConnStats {
-        uplink,
-        downlink,
-        fec_local: sq_conn.get_fec_stats(),
-        fec_remote: None,
-        time: Instant::now(),
-        birth_time: sq_conn.birth_time,
-    });
-
-    // Keep the base sample even if an older peer ignores the optional query or a probe times out.
-    #[cfg(feature = "restful-api")]
-    if sq_conn.supports_fec()
-        && let Ok(Ok(Ok(fec_remote))) =
-            tokio::time::timeout(Duration::from_secs(1), get_peer_fec_stats(sq_conn)).await
-        && let Some(stats) = sq_conn.stats.lock().await.as_mut()
-    {
-        stats.fec_remote = Some(fec_remote);
+    if sq_conn.supports_fec() {
+        // Publish the base sample without waiting for the optional FEC reply.
+        let (_, fec_result) = tokio::try_join!(refresh_conn_stats, async {
+            Ok(tokio::time::timeout(Duration::from_secs(1), get_peer_fec_stats(sq_conn)).await)
+        })?;
+        if let Ok(Ok(Ok(fec_remote))) = fec_result
+            && let Some(stats) = sq_conn.stats.lock().await.as_mut()
+        {
+            if let Some(local_fec) = stats.fec_local.as_ref() {
+                log_fec_stats(local_fec, &fec_remote);
+            }
+            stats.fec_remote = Some(fec_remote);
+        }
+        return Ok(());
     }
 
-    Ok(())
+    refresh_conn_stats.await
 }
 
 fn log_conn_stats(stats: &ConnStats, direction: &'static str) {
@@ -436,6 +442,23 @@ fn log_conn_stats(stats: &ConnStats, direction: &'static str) {
         "{} connection stats",
         direction
     );
+}
+
+fn log_fec_stats(local: &FECStats, remote: &FECStats) {
+    if local.rx_source_symbols > 0 {
+        info!(event = "recovery:metrics_updated",
+            recovery_rate = %format!("{:.2}%", local.rx_recovered_symbols as f64 * 100.0 / (remote.tx_source_symbols as f64 + 1.0)),
+            redundancy = %format!("{:.2}%", remote.tx_repair_symbols as f64 * 100.0 / (remote.tx_source_symbols as f64 + remote.tx_repair_symbols as f64 + 1.0)),
+            "downlink FEC stats"
+        );
+    }
+    if remote.rx_source_symbols > 0 {
+        info!(event = "recovery:metrics_updated",
+            recovery_rate = %format!("{:.2}%", remote.rx_recovered_symbols as f64 * 100.0 / (local.tx_source_symbols as f64 + 1.0)),
+            redundancy = %format!("{:.2}%", local.tx_repair_symbols as f64 * 100.0 / (remote.tx_source_symbols as f64 + local.tx_repair_symbols as f64 + 1.0)),
+            "uplink FEC stats"
+        );
+    }
 }
 
 /// associate a udp socket in the remote server
