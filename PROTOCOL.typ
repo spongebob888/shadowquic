@@ -717,7 +717,8 @@ Negotiation methods:
 During the life of one connection, it is NOT allowed to change `FECParameter`. And once FEC is enabled, it is not allowed
 to turn it off.
 
-If the peer receives FEC protected packet before enabled, it should be tolerated without terminating the connection.
+If the peer receives `SRC_SYMBOL_ID`/`REPAIR_SYMBOL` frame before enabled, it should be tolerated without terminating the connection.
+Receiving `REPAIR_ACK` without enabling tx FEC is NOT allowed.
 
 === FEC Statistics
 FEC statistics of server can be obtained by GetFECStats api. it is defined as 
