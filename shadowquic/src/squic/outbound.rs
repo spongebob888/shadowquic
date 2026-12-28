@@ -255,7 +255,7 @@ async fn negotiate_fec_with_initial<C: SQConnTrait>(
     Ok(resp)
 }
 
-pub(crate) async fn apply_client_fec_negotiation<C: SQConnTrait>(
+pub async fn apply_client_fec_negotiation<C: SQConnTrait>(
     sq_conn: &SQConn<C>,
     fec: &FecCfg,
 ) -> SResult<()> {
