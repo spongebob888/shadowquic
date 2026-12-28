@@ -66,7 +66,7 @@ pub struct SQConnInner<T: QuicConnection> {
 }
 
 impl<T: QuicConnection> SQConn<T> {
-    pub(crate) fn new(conn: T, authed: SetOnce<SResult<String>>) -> SQConn<T> {
+    pub fn new(conn: T, authed: SetOnce<SResult<String>>) -> SQConn<T> {
         SQConn(Arc::new(SQConnInner {
             conn,
             authed,
@@ -84,7 +84,7 @@ impl<T: QuicConnection> SQConn<T> {
 }
 
 impl<T: SQConnTrait> SQConn<T> {
-    pub(crate) fn start_initial_adaptive_fec(&self, tx: Option<FecDirectionCfg>) {
+    pub fn start_initial_adaptive_fec(&self, tx: Option<FecDirectionCfg>) {
         if let Some(tx) = tx.filter(|tx| tx.is_initial() && tx.adaptive)
             && let Some((n, k)) = tx.resolved_dimensions()
         {
@@ -289,7 +289,7 @@ async fn wait_sunny_auth<T: QuicConnection>(conn: &SQConn<T>) -> SResult<String>
     }
 }
 
-pub(crate) async fn auth_sunny<T: QuicConnection>(
+pub async fn auth_sunny<T: QuicConnection>(
     conn: &SQConn<T>,
     username: &str,
     user_hash: SunnyCredential,

@@ -10,7 +10,7 @@ use shadowquic_macros::{SDecode, SEncode};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub static SUNNY_QUIC_AUTH_LEN: usize = 64;
-pub(crate) type SunnyCredential = Arc<[u8; SUNNY_QUIC_AUTH_LEN]>;
+pub type SunnyCredential = Arc<[u8; SUNNY_QUIC_AUTH_LEN]>;
 
 pub const SQ_REQ_CONNECT: u8 = 0x1;
 pub const SQ_REQ_BIND: u8 = 0x2;
