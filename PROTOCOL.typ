@@ -590,7 +590,7 @@ The draft has referred #link("https://datatracker.ietf.org/doc/draft-zheng-quic-
 We build our own FEC extension for some reasons:
 - zheng's extension negotiate FEC in transport parameters. We don't want to expose out intention of to observers.
   The FEC negotiation is performed by shadowquic extension opcode in application level.
-- We only support Reed-Solomon code.
+- We only support Reed-Solomon code. Extra $r$ packets could recover $r$ lost packtets
 - We simplified the FEC frame to decrease MTU overhead to 7 bytes.
 
 We extend three QUIC frams:
