@@ -1,7 +1,7 @@
 use std::{fmt, ops::Deref};
 
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{self, DeserializeSeed, Error as _, IntoDeserializer, MapAccess, SeqAccess, Visitor},
 };
 
@@ -226,6 +226,12 @@ impl<const LB: u64> Deref for DurationMs<LB> {
 impl<const LB: u64> Default for DurationMs<LB> {
     fn default() -> Self {
         Self(LB)
+    }
+}
+
+impl<const LB: u64> Serialize for DurationMs<LB> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }
 

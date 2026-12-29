@@ -241,5 +241,41 @@ class RestApiDocsTests(unittest.TestCase):
         self.assertNotIn('"REST API"', render_nav(pages))
 
 
+class FecDirectionDocsTests(unittest.TestCase):
+    def test_flush_timeout_key_is_recovered_from_source(self):
+        attrs = parse_source_attrs(REPO_ROOT)
+        rename = parse_field_serde(attrs.member["FecDirectionCfg", "flush_timeout"]).rename
+        self.assertEqual(rename, "flush-timeout")
+
+    def test_flush_timeout_renders_with_its_yaml_key(self):
+        filename = "shadowquic/src/config/shadowquic.rs"
+
+        def item(id, name, inner):
+            return Item(dict(id=id, name=name, span=dict(filename=filename), inner=inner))
+
+        direction = item(0, "FecDirectionCfg", {"struct": {"kind": {"plain": {"fields": [1]}}}})
+        flush = item(
+            1,
+            "flush_timeout",
+            {"struct_field": {"resolved_path": {
+                "path": "Option",
+                "args": {"angle_bracketed": {"args": [{"type": {"primitive": "u64"}}]}},
+            }}},
+        )
+        index = {it.id: it for it in (direction, flush)}
+        ctx = RenderContext(
+            index=index,
+            page_for_type={},
+            pages_dir_for={},
+            default_values=collect_default_fn_values(REPO_ROOT),
+            src_attrs=parse_source_attrs(REPO_ROOT),
+        )
+        rendered = emit_struct_page(
+            direction, Path("configuration/shared/fecdirectioncfg.md"), "Fec direction", ctx
+        )
+        self.assertIn("### `flush-timeout`\n", rendered)
+        self.assertNotIn("### `flush_timeout`", rendered)
+
+
 if __name__ == "__main__":
     unittest.main()

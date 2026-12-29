@@ -112,7 +112,7 @@ impl FecCfg {
 }
 
 /// Directional Reed-Solomon RS(n, k) FEC parameters.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct FecDirectionCfg {
     /// Enable FEC in this direction. Defaults to `true` when this direction block is present.
     /// `n: 0` or `redundancy: 0` disables it even if `enable` is true.
@@ -140,6 +140,7 @@ pub struct FecDirectionCfg {
     /// Maximum wait time before sealing an incomplete block.
     /// When omitted (`None`), a server accepts the client's advertised `flush-timeout` during
     /// negotiation, and otherwise defaults to `10ms`.
+    #[serde(rename = "flush-timeout")]
     pub flush_timeout: Option<DurationMs>,
 }
 
