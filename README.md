@@ -16,19 +16,6 @@
     - Anti-hijack
     - Resisting active detection
     - Free of certificates
-
-## Building with Nix
-
-Build the native package with `nix build`. On Linux, build a static musl binary
-for the host architecture with:
-
-```bash
-nix build .#musl
-./result/bin/shadowquic --help
-```
-
-For customized GitHub Actions builds, see the [custom build guide](document/custom-build.md).
-
 ## Usage
 See [Documentation](https://spongebob888.github.io/shadowquic/main/configuration/)
 ### Ask GPT
