@@ -78,11 +78,15 @@ impl ShadowQuicClient {
             server.is_domain().then_some(&self.config.addr_dns_strategy),
         )
         .await?;
+        let initialized = self.quic_end.initialized();
         let end = self
             .quic_end
             .get_or_try_init(|| self.init_endpoint())
             .await?
             .clone();
+        if !initialized {
+            end.rebind(self.socket_factory.create_socket().await?.into())?;
+        }
         let quic_conn = end.connect(addr, &self.config.server_name).await?;
         let is_1rtt_ready = quic_conn.is_jls() == Some(true);
 
