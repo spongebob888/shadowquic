@@ -29,7 +29,7 @@ pub fn default_fec_n() -> u8 {
 }
 
 pub fn default_fec_k() -> u8 {
-    233
+    189
 }
 
 pub fn default_fec_flush_timeout() -> DurationMs {
@@ -127,7 +127,7 @@ pub struct FecDirectionCfg {
     pub adaptive: bool,
     /// Total codeword length `N` (`0` disables FEC in this direction; otherwise `2..=255`).
     /// If neither `n` nor `redundancy` is set, a server accepts the client's advertised
-    /// dimensions during negotiation, and a client defaults to `RS(255, 233)`.
+    /// dimensions during negotiation, and a client defaults to `RS(255, 189)`.
     pub n: Option<u8>,
     /// Source block length `K` (`1 <= k < n` when `n > 0`). Specify with `n` or use
     /// `redundancy` instead.
@@ -180,7 +180,7 @@ impl FecDirectionCfg {
         }
     }
 
-    /// Returns `(n, k)` when enabled, falling back to `RS(255, 233)` if unspecified.
+    /// Returns `(n, k)` when enabled, falling back to `RS(255, 189)` if unspecified.
     pub fn resolved_dimensions(&self) -> Option<(u8, u8)> {
         if !self.is_enabled() {
             return None;
