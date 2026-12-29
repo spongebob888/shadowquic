@@ -2070,10 +2070,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#flush_timeout" class="md-nav__link">
+  <a href="#flush-timeout" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        <code>flush_timeout</code>
+        <code>flush-timeout</code>
       </span>
     </span>
   </a>
@@ -2361,10 +2361,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#flush_timeout" class="md-nav__link">
+  <a href="#flush-timeout" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        <code>flush_timeout</code>
+        <code>flush-timeout</code>
       </span>
     </span>
   </a>
@@ -2427,7 +2427,7 @@ peers must be configured in advance.</p>
 </ul>
 <p>Total codeword length <code>N</code> (<code>0</code> disables FEC in this direction; otherwise <code>2..=255</code>).
 If neither <code>n</code> nor <code>redundancy</code> is set, a server accepts the client's advertised
-dimensions during negotiation, and a client defaults to <code>RS(255, 233)</code>.</p>
+dimensions during negotiation, and a client defaults to <code>RS(255, 189)</code>.</p>
 <h3 id="k"><code>k</code><a class="headerlink" href="#k" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Type:</strong> <code>u8</code> <em>(optional)</em></li>
@@ -2444,7 +2444,7 @@ dimensions during negotiation, and a client defaults to <code>RS(255, 233)</code
 For example, <code>0.1</code> targets 10% of all symbols as repair symbols. Positive fractions
 derive <code>k</code> as <code>round(n * (1 - redundancy))</code>, clamped to <code>1..=n-1</code>, with <code>n</code> defaulting
 to <code>255</code> for negotiation. A zero fraction disables this direction. Cannot be used with <code>k</code>.</p>
-<h3 id="flush_timeout"><code>flush_timeout</code><a class="headerlink" href="#flush_timeout" title="Permanent link">&para;</a></h3>
+<h3 id="flush-timeout"><code>flush-timeout</code><a class="headerlink" href="#flush-timeout" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Type:</strong> <a href="../durationms/"><code>DurationMs</code></a> <em>(optional)</em></li>
 <li><strong>Required:</strong> no</li>
