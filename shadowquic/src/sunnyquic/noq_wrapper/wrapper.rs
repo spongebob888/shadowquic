@@ -83,7 +83,9 @@ const ACCEPT_QUEUE_CAPACITY: usize = 256;
 pub struct EndClient {
     inner: noq::Endpoint,
     zero_rtt: bool,
-    sockets: Arc<LocalSockets>,
+    sockets: Arc<ArcSwap<LocalSockets>>,
+    socket_factories: Arc<[Arc<dyn SocketFactory>]>,
+    has_connected: Arc<Mutex<bool>>,
 }
 
 #[derive(Debug, Default)]
@@ -302,7 +304,8 @@ impl QuicClient for EndClient {
         Self::new_with_socket_factories(cfg, &factories).await
     }
     async fn connect(&self, addr: SocketAddr, server_name: &str) -> Result<Self::C, QuicErrorRepr> {
-        if !self.sockets.families[0].supports(addr) {
+        let sockets = self.prepare_sockets_for_connect().await?;
+        if !sockets.families[0].supports(addr) {
             return Err(QuicErrorRepr::QuicConnect(format!(
                 "primary UDP socket cannot reach address family of {addr}"
             )));
@@ -347,7 +350,7 @@ impl QuicClient for EndClient {
         };
         Ok(Connection {
             inner: conn,
-            sockets: self.sockets.clone(),
+            sockets,
         })
     }
 
@@ -366,27 +369,79 @@ impl QuicClient for EndClient {
         for factory in socket_factories {
             sockets.push(factory.create_socket().await?);
         }
-        Self::from_sockets(cfg, sockets)
+        Self::from_sockets(cfg, sockets, socket_factories.into())
+    }
+
+    fn rebind(&self, socket: UdpSocket) -> io::Result<()> {
+        self.rebind_sockets(vec![socket.into()]).map(|_| ())
     }
 
     type C = Connection;
 }
 
 impl EndClient {
-    fn from_sockets(cfg: &SunnyQuicClientCfg, sockets: Vec<socket2::Socket>) -> SResult<Self> {
-        let mut bindings = LocalSockets::default();
-        let sockets = sockets
-            .into_iter()
-            .map(|socket| bindings.register(socket))
-            .collect::<io::Result<Vec<_>>>()?;
+    fn from_sockets(
+        cfg: &SunnyQuicClientCfg,
+        sockets: Vec<socket2::Socket>,
+        socket_factories: Arc<[Arc<dyn SocketFactory>]>,
+    ) -> SResult<Self> {
+        let (bindings, sockets) = register_sockets(sockets)?;
         let end = endpoint_with_sockets(sockets, None)?;
         end.set_default_client_config(gen_client_cfg(cfg));
         Ok(EndClient {
             inner: end,
-            sockets: Arc::new(bindings),
+            sockets: Arc::new(ArcSwap::from_pointee(bindings)),
+            socket_factories,
+            has_connected: Arc::new(Mutex::new(false)),
             zero_rtt: cfg.zero_rtt,
         })
     }
+
+    async fn prepare_sockets_for_connect(&self) -> Result<Arc<LocalSockets>, QuicErrorRepr> {
+        let mut has_connected = self.has_connected.lock().await;
+        if !*has_connected {
+            *has_connected = true;
+            return Ok(self.sockets.load_full());
+        }
+        let mut sockets = Vec::with_capacity(self.socket_factories.len());
+        for factory in self.socket_factories.iter() {
+            sockets.push(
+                factory
+                    .create_socket()
+                    .await
+                    .map_err(|err| QuicErrorRepr::QuicIoError(err.to_string()))?,
+            );
+        }
+        self.rebind_sockets(sockets)
+            .map_err(|err| QuicErrorRepr::QuicIoError(err.to_string()))
+    }
+
+    fn rebind_sockets(&self, sockets: Vec<socket2::Socket>) -> io::Result<Arc<LocalSockets>> {
+        let expected = self.sockets.load().addrs.len();
+        if sockets.len() != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "SunnyQUIC needs {expected} UDP sockets, got {}",
+                    sockets.len(),
+                ),
+            ));
+        }
+        let (bindings, sockets) = register_sockets(sockets)?;
+        rebind_endpoint_sockets(&self.inner, sockets)?;
+        let bindings = Arc::new(bindings);
+        self.sockets.store(bindings.clone());
+        Ok(bindings)
+    }
+}
+
+fn register_sockets(sockets: Vec<socket2::Socket>) -> io::Result<(LocalSockets, Vec<UdpSocket>)> {
+    let mut bindings = LocalSockets::default();
+    let sockets = sockets
+        .into_iter()
+        .map(|socket| bindings.register(socket))
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok((bindings, sockets))
 }
 
 fn endpoint_with_sockets(
@@ -400,6 +455,19 @@ fn endpoint_with_sockets(
     }
     let socket = MultiSocket::new(sockets, runtime.as_ref())?;
     noq::Endpoint::new_with_abstract_socket(Default::default(), config, Box::new(socket), runtime)
+}
+
+fn rebind_endpoint_sockets(
+    endpoint: &noq::Endpoint,
+    mut sockets: Vec<UdpSocket>,
+) -> io::Result<()> {
+    if sockets.len() == 1 {
+        return endpoint.rebind(sockets.pop().unwrap());
+    }
+    let runtime =
+        noq::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+    let socket = MultiSocket::new(sockets, runtime.as_ref())?;
+    endpoint.rebind_abstract(Box::new(socket))
 }
 
 fn to_rustls_cipher_suite(suite: &CipherSuitePreference) -> rustls::SupportedCipherSuite {

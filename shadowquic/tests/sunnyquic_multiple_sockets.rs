@@ -3,10 +3,14 @@
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
+use async_trait::async_trait;
 use noq::{
     PathError, PathId,
     udp::{Transmit, UdpSocketState},
@@ -16,6 +20,7 @@ use shadowquic::{
     dns::ResolverManager,
     quic::{QuicClient, QuicConnection, QuicErrorRepr, QuicServer},
     sunnyquic::{EndClient, EndServer, outbound::SunnyQuicClient},
+    utils::socket_opt::SocketFactory,
 };
 use tokio::time::{Instant, sleep, timeout};
 
@@ -226,4 +231,195 @@ fn extra_paths_accept_remote_strings_and_explicit_socket_bindings() {
     ] {
         assert!(serde_saphyr::from_str::<QuicPath>(invalid).is_err());
     }
+}
+
+struct CountingSocketFactory {
+    calls: AtomicUsize,
+    inner: Arc<dyn SocketFactory>,
+}
+
+impl CountingSocketFactory {
+    fn wrap(inner: Arc<dyn SocketFactory>) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            inner,
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl SocketFactory for CountingSocketFactory {
+    async fn create_socket(&self) -> io::Result<socket2::Socket> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.create_socket().await
+    }
+}
+
+fn outbound_client_with_counters(
+    primary: SocketAddr,
+    extra_paths: Vec<QuicPath>,
+) -> Result<(SunnyQuicClient, Vec<Arc<CountingSocketFactory>>)> {
+    let mut cfg = SunnyQuicClientCfg {
+        addr: primary.into(),
+        server_name: "localhost".into(),
+        cert_path: Some("../assets/certs/MyCA.pem".into()),
+        zero_rtt: false,
+        extra_paths,
+        ..Default::default()
+    };
+    cfg.socket_opt.bind_interface = Some(Interface::Address("127.0.0.1:0".parse()?));
+    let mut client = SunnyQuicClient::new(cfg, Arc::new(ResolverManager::new()));
+    let counters: Vec<_> = client
+        .socket_factory
+        .iter()
+        .cloned()
+        .map(CountingSocketFactory::wrap)
+        .collect();
+    client.socket_factory = counters
+        .iter()
+        .map(|factory| factory.clone() as Arc<dyn SocketFactory>)
+        .collect();
+    Ok((client, counters))
+}
+
+async fn accept_matching_bi(
+    server_conn: &shadowquic::sunnyquic::Connection,
+    expected_id: u64,
+) -> Result<(noq::SendStream, noq::RecvStream)> {
+    loop {
+        let (reply, request, id) = QuicConnection::accept_bi(server_conn).await?;
+        if id == expected_id {
+            return Ok((reply, request));
+        }
+    }
+}
+
+#[tokio::test]
+async fn outbound_rebinds_single_socket_for_subsequent_connections() -> Result<()> {
+    let server = server("127.0.0.1:0", &[]).await?;
+    let primary = server.bound_addrs()[0];
+    let (client, counters) = outbound_client_with_counters(primary, vec![])?;
+
+    timeout(Duration::from_secs(15), async {
+        let (c1, s1) = tokio::try_join!(
+            async { Ok::<_, Box<dyn std::error::Error + Send + Sync>>(client.get_conn().await?) },
+            async { Ok(QuicServer::accept(&server).await?) },
+        )?;
+        assert_eq!(counters[0].count(), 1);
+        let addr1 = c1.bound_addrs()[0];
+        assert_eq!(QuicConnection::remote_address(&s1).port(), addr1.port());
+
+        QuicConnection::close(&***c1, 0, b"reconnect");
+        QuicConnection::close(&s1, 0, b"reconnect");
+
+        let (c2, s2) = tokio::try_join!(
+            async { Ok::<_, Box<dyn std::error::Error + Send + Sync>>(client.get_conn().await?) },
+            async { Ok(QuicServer::accept(&server).await?) },
+        )?;
+        assert_eq!(counters[0].count(), 2);
+        let addr2 = c2.bound_addrs()[0];
+        assert_ne!(addr2.port(), addr1.port());
+        assert_eq!(QuicConnection::remote_address(&s2).port(), addr2.port());
+
+        let (mut tx, mut rx, stream_id) = QuicConnection::open_bi(&***c2).await?;
+        tx.write_all(b"rebound").await?;
+        tx.finish()?;
+        let (mut reply, mut request) = accept_matching_bi(&s2, stream_id).await?;
+        assert_eq!(request.read_to_end(16).await?, b"rebound");
+        reply.write_all(b"ok").await?;
+        reply.finish()?;
+        assert_eq!(rx.read_to_end(16).await?, b"ok");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn outbound_rebinds_all_multipath_sockets_for_subsequent_connections() -> Result<()> {
+    let server = server("127.0.0.1:0", &["127.0.0.1:0"]).await?;
+    let primary = server.bound_addrs()[0];
+    let secondary = server.bound_addrs()[1];
+    let extra = QuicPath {
+        bind_addr: Some(Interface::Address("127.0.0.1:0".parse()?)),
+        addr: secondary.into(),
+    };
+    let (client, counters) = outbound_client_with_counters(primary, vec![extra])?;
+
+    timeout(Duration::from_secs(15), async {
+        let (c1, s1) = tokio::try_join!(
+            async { Ok::<_, Box<dyn std::error::Error + Send + Sync>>(client.get_conn().await?) },
+            async { Ok(QuicServer::accept(&server).await?) },
+        )?;
+        assert_eq!(counters[0].count(), 1);
+        assert_eq!(counters[1].count(), 1);
+        let addrs1 = c1.bound_addrs().to_vec();
+        assert_eq!(addrs1.len(), 2);
+        let second1 = loop {
+            if let Some(path) = c1.path(1u32.into()) {
+                break path;
+            }
+            sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(
+            s1.path(PathId::ZERO).unwrap().remote_address()?.port(),
+            addrs1[0].port()
+        );
+        assert_eq!(
+            s1.path(second1.id()).unwrap().remote_address()?.port(),
+            addrs1[1].port()
+        );
+
+        QuicConnection::close(&***c1, 0, b"reconnect");
+        QuicConnection::close(&s1, 0, b"reconnect");
+
+        let (c2, s2) = tokio::try_join!(
+            async { Ok::<_, Box<dyn std::error::Error + Send + Sync>>(client.get_conn().await?) },
+            async { Ok(QuicServer::accept(&server).await?) },
+        )?;
+        assert_eq!(counters[0].count(), 2);
+        assert_eq!(counters[1].count(), 2);
+        let addrs2 = c2.bound_addrs().to_vec();
+        assert_eq!(addrs2.len(), 2);
+        assert_ne!(addrs2[0].port(), addrs1[0].port());
+        assert_ne!(addrs2[1].port(), addrs1[1].port());
+
+        let second2 = loop {
+            if let Some(path) = c2.path(1u32.into()) {
+                break path;
+            }
+            sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(
+            s2.path(PathId::ZERO).unwrap().remote_address()?.port(),
+            addrs2[0].port()
+        );
+        assert_eq!(
+            s2.path(second2.id()).unwrap().remote_address()?.port(),
+            addrs2[1].port()
+        );
+
+        let (mut tx, mut rx, stream_id) = QuicConnection::open_bi(&***c2).await?;
+        tx.write_all(b"first").await?;
+        let (mut reply, mut request) = accept_matching_bi(&s2, stream_id).await?;
+        let mut buf = [0; 5];
+        request.read_exact(&mut buf).await?;
+        assert_eq!(&buf, b"first");
+
+        c2.path(PathId::ZERO).unwrap().close()?;
+        let payload = vec![0xcd; 64 * 1024];
+        tx.write_all(&payload).await?;
+        tx.finish()?;
+        assert_eq!(request.read_to_end(payload.len()).await?, payload);
+        reply.write_all(&payload).await?;
+        reply.finish()?;
+        assert_eq!(rx.read_to_end(payload.len()).await?, payload);
+        assert!(second2.stats().frame_tx.stream > 0);
+        assert!(second2.stats().frame_rx.stream > 0);
+        Ok(())
+    })
+    .await?
 }
