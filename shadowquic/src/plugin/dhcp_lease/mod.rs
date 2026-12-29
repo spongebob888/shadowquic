@@ -106,13 +106,17 @@ impl LeaseStore {
         }
         let watched: Vec<_> = sources.values().cloned().collect();
         let (tx, rx) = mpsc::sync_channel(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let events = tx.clone();
         let handle = thread::Builder::new()
             .name("dhcp-leases".into())
-            .spawn(move || run_worker(watched, events, rx))
+            .spawn(move || run_worker(watched, events, rx, ready_tx))
             .map_err(|e| {
                 SError::InvalidConfig(format!("failed to start DHCP lease worker: {e}"))
             })?;
+        // Wait until initial directory watch registration and catch-up reload
+        // complete so callers cannot race with the startup reload.
+        let _ = ready_rx.recv();
         Ok(Arc::new(Self {
             sources,
             _worker: Some(Worker {
@@ -180,7 +184,9 @@ fn run_worker(
     watched: Vec<Arc<Source>>,
     events: mpsc::SyncSender<Signal>,
     rx: mpsc::Receiver<Signal>,
+    ready: mpsc::SyncSender<()>,
 ) {
+    let mut ready = Some(ready);
     loop {
         // Renew watches on reconciliation too: directories may have been
         // removed and recreated, invalidating an old watch silently.
@@ -224,6 +230,9 @@ fn run_worker(
         // registration race, and subsequent iterations reconcile all files.
         for source in &watched {
             source.reload();
+        }
+        if let Some(ready) = ready.take() {
+            let _ = ready.send(());
         }
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
