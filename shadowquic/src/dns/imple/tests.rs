@@ -53,6 +53,34 @@ async fn ephemeral_dns_listeners_retry_windows_udp_access_conflicts() {
 }
 
 #[tokio::test]
+async fn ephemeral_dns_listeners_escape_contiguous_blocked_udp_port_range() {
+    let blocked_start = std::cell::Cell::new(None);
+    let (tcp, udp) = bind_listeners("127.0.0.1:0".parse().unwrap(), |addr| {
+        let start = blocked_start.get().unwrap_or_else(|| {
+            blocked_start.set(Some(addr.port()));
+            addr.port()
+        });
+        let blocked = addr.port().wrapping_sub(start) < 256;
+        async move {
+            if blocked {
+                if cfg!(windows) {
+                    Err(io::Error::from_raw_os_error(10013))
+                } else {
+                    Err(io::Error::from(io::ErrorKind::AddrInUse))
+                }
+            } else {
+                UdpSocket::bind(addr).await
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let start = blocked_start.get().unwrap();
+    assert!(tcp.local_addr().unwrap().port().wrapping_sub(start) >= 256);
+    assert_eq!(tcp.local_addr().unwrap(), udp.local_addr().unwrap());
+}
+
+#[tokio::test]
 async fn ephemeral_dns_listener_retries_are_bounded() {
     let attempts = std::cell::Cell::new(0);
     let error = bind_listeners("127.0.0.1:0".parse().unwrap(), |_| {

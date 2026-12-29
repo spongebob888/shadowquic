@@ -191,7 +191,11 @@ fn reload_replacement_failure_recreation_and_empty_file() {
     let lua = Lua::new();
     store.install(&lua).unwrap();
     assert_eq!(host(&lua).as_deref(), Some("old"));
-    fs::write(&path, "malformed").unwrap();
+    // Replace atomically so the background watcher cannot observe the
+    // transient 0-byte truncation window of `fs::write` as a valid empty file.
+    let malformed = dir.path().join("malformed");
+    fs::write(&malformed, "malformed").unwrap();
+    fs::rename(&malformed, &path).unwrap();
     store.sources["lan"].reload();
     assert_eq!(host(&lua).as_deref(), Some("old"));
     let replacement = dir.path().join("replacement");
