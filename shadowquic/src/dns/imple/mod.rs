@@ -32,7 +32,8 @@ use simple_dns::{
     rdata::RData,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, hash_map::RandomState},
+    hash::BuildHasher,
     io,
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -246,6 +247,57 @@ impl Drop for DnsServer {
 }
 
 const LISTENER_BIND_ATTEMPTS: usize = 32;
+const EPHEMERAL_RETRY_PORT_START: u16 = 32768;
+const EPHEMERAL_RETRY_PORT_SPAN: u64 = (u16::MAX - EPHEMERAL_RETRY_PORT_START) as u64 + 1;
+
+fn is_retryable_bind_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::AddrInUse
+        || (cfg!(windows) && error.raw_os_error() == Some(10013))
+}
+
+async fn bind_tcp_candidate(
+    bind_addr: SocketAddr,
+    attempt: usize,
+    hasher: &RandomState,
+    probe: &mut u64,
+    tried_ports: &mut HashSet<u16>,
+) -> io::Result<TcpListener> {
+    if bind_addr.port() != 0 {
+        return TcpListener::bind(bind_addr).await;
+    }
+    if attempt == 0 {
+        match TcpListener::bind(bind_addr).await {
+            Ok(tcp) => {
+                if let Ok(local) = tcp.local_addr() {
+                    tried_ports.insert(local.port());
+                }
+                return Ok(tcp);
+            }
+            Err(error) if !is_retryable_bind_error(&error) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    // Spread retries across the upper unprivileged port space so a contiguous
+    // Windows UDP/TCP excluded port range (often 100 ports wide) cannot exhaust
+    // all attempts via sequential OS ephemeral port allocation.
+    let mut last_error = None;
+    for _ in 0..LISTENER_BIND_ATTEMPTS {
+        let port = loop {
+            *probe = probe.wrapping_add(1);
+            let candidate = EPHEMERAL_RETRY_PORT_START
+                + (hasher.hash_one(*probe) % EPHEMERAL_RETRY_PORT_SPAN) as u16;
+            if tried_ports.insert(candidate) {
+                break candidate;
+            }
+        };
+        match TcpListener::bind(SocketAddr::new(bind_addr.ip(), port)).await {
+            Ok(tcp) => return Ok(tcp),
+            Err(error) if is_retryable_bind_error(&error) => last_error = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::from(io::ErrorKind::AddrInUse)))
+}
 
 async fn bind_listeners<F, Fut>(
     bind_addr: SocketAddr,
@@ -260,20 +312,22 @@ where
     } else {
         0
     };
+    let hasher = RandomState::new();
+    let mut probe = 0u64;
+    let mut tried_ports = HashSet::new();
+    let mut attempt = 0;
     loop {
-        let tcp = TcpListener::bind(bind_addr).await?;
+        let tcp =
+            bind_tcp_candidate(bind_addr, attempt, &hasher, &mut probe, &mut tried_ports).await?;
         let local_addr = tcp.local_addr()?;
         match bind_udp(local_addr).await {
             Ok(udp) => return Ok((tcp, udp)),
             // A port chosen for TCP need not be available for UDP. On Windows,
             // an exclusive binding or excluded UDP port can return WSAEACCES.
             // Drop the TCP listener before requesting a fresh ephemeral pair.
-            Err(error)
-                if retries > 0
-                    && (error.kind() == io::ErrorKind::AddrInUse
-                        || (cfg!(windows) && error.raw_os_error() == Some(10013))) =>
-            {
+            Err(error) if retries > 0 && is_retryable_bind_error(&error) => {
                 retries -= 1;
+                attempt += 1;
             }
             Err(error) => return Err(error),
         }
