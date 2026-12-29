@@ -5,6 +5,48 @@ Git tags and commits; dates are the dates of the tagged commits. Routine version
 bumps, formatting, and dependency updates are omitted unless they affect behavior.
 Version links compare each release with the preceding tag.
 
+## [0.5.0](https://github.com/spongebob888/shadowquic/compare/v0.4.16...v0.5.0) - 2026-12-29
+
+### Added
+
+- QUIC-level FEC for ShadowQUIC: systematic Reed-Solomon coding over QUIC
+  packets to recover lossy paths, which especially helps UDP proxy traffic
+  that the congestion controller does not accelerate. FEC is configured per
+  direction (`fec.tx` / `fec.rx`) with `enable`, `redundancy`, optional exact
+  `n`/`k` dimensions, and `flush-timeout`, and peers agree on parameters per
+  connection through extension-opcode negotiation. See
+  [PROTOCOL.typ](PROTOCOL.typ).
+- Adaptive FEC redundancy: with `adaptive: true` on both ends of a direction,
+  the sender adapts the repair symbol count to the observed loss, and
+  `redundancy` becomes the ceiling for a full block.
+- FEC symbol counters in the `GetConnStats` extension and the REST API
+  `sq_conn_stats` (`fec_local` / `fec_remote`: tx/rx source and repair
+  symbols, rx recovered symbols). SunnyQUIC on noq reports zeros until it
+  gains QUIC-level FEC.
+- BBR congestion control for SunnyQUIC on the noq backend.
+- Exported Squic connection helpers for library users.
+
+### Fixed
+
+- ShadowQUIC, SunnyQUIC, and SOCKS outbounds honor `addr-dns-strategy` when
+  resolving the server hostname.
+- Use a QUIC endpoint per connection instead of sharing one cached endpoint
+  across reconnects.
+- Resolve server addresses with the system DNS in API command mode, which
+  does not start configured DNS services.
+- Refresh uplink and peer connection stats concurrently with a timeout, and
+  log FEC metrics with the connection metrics.
+
+## [0.4.16](https://github.com/spongebob888/shadowquic/compare/v0.4.15...v0.4.16) - 2026-12-15
+
+### Changed
+
+- Use AWS-LC as the default crypto provider.
+
+### Fixed
+
+- Sample connection stats after the probe round trip in the REST API.
+
 ## [0.4.15](https://github.com/spongebob888/shadowquic/compare/v0.4.14...v0.4.15) - 2026-12-01
 
 ### Added
