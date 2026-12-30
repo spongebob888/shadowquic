@@ -373,8 +373,8 @@ pub enum Result<ConnStats, SQExtError> {
 }
 ```
 
-Note that the length of `ConnStats` is encoded in u32 and prepended to the message content. The length field is mainly for future compatibility: a decoder can skip unknown trailing bytes by length, so a legacy 66-byte payload that appends five `u64` FEC counters (`rx_source_symbols`, `rx_recovered_symbols`, `rx_repair_symbols`, `tx_source_symbols`, `tx_repair_symbols`) after `current_mtu` is still accepted and the extra counters are ignored. FEC counters are served by the `GetFECStats(0x1)` subcommand of `FEC(0x3)` instead.
-
+Note that the length of `ConnStats` is encoded in u32 and prepended to the message content. 
+The length field is mainly for future compatibility: a decoder can skip unknown trailing bytes by length.
 Here is the serialized bytes stream of response ```rust Ok(ConnStats)```
 
 #protocol-table(
