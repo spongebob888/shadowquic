@@ -3446,7 +3446,7 @@ dependencies = [
 
 [[package]]
 name = "shadowquic"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3520,7 +3520,7 @@ dependencies = [
 
 [[package]]
 name = "shadowquic-macros"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "proc-macro2",
  "quote",
