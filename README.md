@@ -70,15 +70,18 @@ Example config [server.yaml](./shadowquic/config_examples/server.yaml)
 Configuration detail can be found in [Documentation](https://spongebob888.github.io/shadowquic/main/configuration/)
 
 ## Other Clients
+
 - [husi](https://github.com/xchacha20-poly1305/husi)
 - nekobox: [usage](./document/clients/windows.md)
 - v2rayN: [usage](./document/clients/windows.md)
-- [QuicProxy](https://github.com/RealBikiniBottom/QuicProxy): GUI and core
+- [QuicProxy](https://github.com/RealBikiniBottom/QuicProxy): Full-platform
 - mihomo
+- [squirrel](https://github.com/spongebob888/squirrel): Android VPN client
+- [squirrel-nsh](https://github.com/spongebob888/squirrel-nsh): Win/Mac/Linux
 
 ## Other Servers
 - [docker](https://github.com/spongebob888/shadowquic/pkgs/container/shadowquic): example [compose file](./shadowquic/config_examples/compose.yaml)
-- [QuicProxy](https://github.com/RealBikiniBottom/QuicProxy): GUI and core
+- [QuicProxy](https://github.com/RealBikiniBottom/QuicProxy): Full-platform
 - mihomo
 
 ## Building
