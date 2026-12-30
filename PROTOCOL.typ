@@ -663,7 +663,9 @@ REPAIR_ACK Frame {
   Block ID (4),
 }
 ```
-
+#figure(image("./assets/pictures/quinn_jls_fec_packet_structure.svg"),caption:[
+  FEC Packet Structure
+])
 
 == Application Level Negotiation <fec_subcommand>
  We use `FEC(0x3)` subcommand to negotiate FEC parameters. Each peer can has its own inital FEC parameter and the
@@ -761,9 +763,12 @@ loss. `N`, `K` are NOT changed. We leave the adaptive control algorithm to imple
 
 
 == Encoding and Decoding Matrix
+#figure(image("./assets/pictures/quinn_jls_fec_block_structure.svg"),caption:[
+  FEC Block Structure
+])
 
 === Finite Field
-ShadowQUIC FEC operates over the binary extension field $"GF"(2^8) = "GF"(2)[x] / (p(x))$ defined by the primitive polynomial `0x11d`:
+ShadowQUIC FEC operates over the binary extension field $"GF"(2^8) = "GF"(2)[x] \/ p(x)$ defined by the primitive polynomial `0x11d`:
 
 $ p(x) = x^8 + x^4 + x^3 + x^2 + 1 $
 

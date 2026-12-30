@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 780" width="1360" height="780">
+  <defs>
+    <style>
+      .bg { fill: #ffffff; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 26px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .panel-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 17px; font-weight: 700; }
+      .group-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 13.5px; font-weight: 700; }
+      .row-lbl { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; font-weight: 600; }
+      .bar-txt { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 13px; font-weight: 600; }
+      .bar-sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 12px; font-weight: 500; }
+      .tag-txt { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; font-weight: 700; fill: #92400e; }
+      .card-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 15.5px; font-weight: 700; }
+      .formula { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .bullet { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 12.8px; fill: #1e293b; }
+      .step-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 13.5px; font-weight: 700; }
+      .step-sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 11.8px; fill: #475569; }
+      .footer { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 12px; fill: #475569; }
+    </style>
+    <pattern id="hatch" width="8" height="8" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#cbd5e1" stroke-width="2"/>
+    </pattern>
+    <marker id="arrow-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1360" height="780" class="bg"/>
+
+  <!-- Header -->
+  <text x="40" y="48" class="title">quinn-jls (ShadowQUIC) FEC Block Structure — Systematic Cauchy RS(N, K) over GF(2⁸)</text>
+  <text x="40" y="72" class="subtitle">Block ID (32-bit u32)  |  1 ≤ K &lt; N ≤ 255  |  GF(2⁸) Primitive Polynomial 0x11d  |  Width W = max(source prefix len)</text>
+  <line x1="40" y1="88" x2="1320" y2="88" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- ==================== LEFT PANEL: 2D SYMBOL MATRIX ==================== -->
+  <text x="40" y="120" class="panel-title" fill="#0f172a">Encode Block Layout (2D Symbol Matrix)</text>
+
+  <!-- Width dimension arrow -->
+  <line x1="178" y1="146" x2="722" y2="146" stroke="#475569" stroke-width="1.5" marker-start="url(#arrow-dim)" marker-end="url(#arrow-dim)"/>
+  <line x1="174" y1="138" x2="174" y2="154" stroke="#475569" stroke-width="1.5"/>
+  <line x1="726" y1="138" x2="726" y2="154" stroke="#475569" stroke-width="1.5"/>
+  <text x="450" y="138" text-anchor="middle" class="bar-sub" fill="#0f172a">W bytes (typical ~1400 B on 1452 B MTU)</text>
+
+  <!-- Group 1: Source Symbols -->
+  <rect x="40" y="164" width="800" height="206" rx="10" fill="#f0fdf4" stroke="#86efac" stroke-width="1.8"/>
+  <text x="58" y="190" class="group-title" fill="#15803d">Source Symbols (k_eff rows, carried in 1-RTT Source Packets)</text>
+
+  <!-- Row 0 -->
+  <text x="58" y="226" class="row-lbl" fill="#334155">Row 0</text>
+  <rect x="174" y="204" width="552" height="34" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="190" y="226" class="bar-txt" fill="#14532d">Source 0 (len = W)</text>
+  <rect x="738" y="208" width="86" height="26" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/>
+  <text x="781" y="225" text-anchor="middle" class="tag-txt">SID: 0</text>
+
+  <!-- Row 1 (shortened packet + virtual 0-pad) -->
+  <text x="58" y="272" class="row-lbl" fill="#334155">Row 1</text>
+  <rect x="174" y="250" width="380" height="34" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="190" y="272" class="bar-txt" fill="#14532d">Source 1 (len &lt; W)</text>
+  <rect x="554" y="250" width="172" height="34" rx="4" fill="url(#hatch)" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <rect x="566" y="257" width="148" height="20" rx="3" fill="#ffffff" fill-opacity="0.9"/>
+  <text x="640" y="271" text-anchor="middle" class="bar-sub" fill="#475569">Virtual 0-Pad (unsent)</text>
+  <rect x="738" y="254" width="86" height="26" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/>
+  <text x="781" y="271" text-anchor="middle" class="tag-txt">SID: 1</text>
+
+  <!-- Dots -->
+  <circle cx="420" cy="303" r="3" fill="#16a34a"/>
+  <circle cx="436" cy="303" r="3" fill="#16a34a"/>
+  <circle cx="452" cy="303" r="3" fill="#16a34a"/>
+  <circle cx="468" cy="303" r="3" fill="#16a34a"/>
+  <circle cx="484" cy="303" r="3" fill="#16a34a"/>
+  <text x="58" y="307" class="row-lbl" fill="#334155">...</text>
+
+  <!-- Row k_eff - 1 -->
+  <text x="58" y="344" class="row-lbl" fill="#334155">Row k_eff - 1</text>
+  <rect x="174" y="322" width="552" height="34" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="190" y="344" class="bar-txt" fill="#14532d">Source k_eff - 1 (len ≤ W)</text>
+  <rect x="738" y="326" width="86" height="26" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/>
+  <text x="781" y="343" text-anchor="middle" class="tag-txt">SID: k_eff-1</text>
+
+  <!-- Group 2: Shortened Slots -->
+  <rect x="40" y="384" width="800" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.6" stroke-dasharray="6,4"/>
+  <text x="58" y="409" class="group-title" fill="#475569">Shortened Slots (K - k_eff rows, when sealed early on flush_timeout)</text>
+  <text x="58" y="446" class="row-lbl" fill="#475569">k_eff .. K - 1</text>
+  <rect x="174" y="424" width="552" height="32" rx="5" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="5,3"/>
+  <text x="450" y="445" text-anchor="middle" class="bar-sub" fill="#475569">Implicit All-Zero Rows (never transmitted on wire; skipped by encoder)</text>
+
+  <!-- Group 3: Repair Symbols -->
+  <rect x="40" y="484" width="800" height="218" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.8"/>
+  <text x="58" y="510" class="group-title" fill="#b45309">Repair Symbols (count = ceil(k_eff × r / K) rows, sent standalone)</text>
+
+  <!-- Row K (All-1s XOR) -->
+  <text x="58" y="548" class="row-lbl" fill="#b45309">Row K</text>
+  <rect x="174" y="526" width="552" height="36" rx="5" fill="#fde68a" stroke="#d97706" stroke-width="2"/>
+  <text x="190" y="549" class="bar-txt" fill="#78350f">Repair K (Row 0): All-1s Pure XOR Parity (W bytes)</text>
+  <text x="710" y="549" text-anchor="end" class="tag-txt">coeff = 1</text>
+
+  <!-- Row K + 1 -->
+  <text x="58" y="594" class="row-lbl" fill="#334155">Row K + 1</text>
+  <rect x="174" y="572" width="552" height="34" rx="5" fill="#ffedd5" stroke="#ea580c" stroke-width="1.6"/>
+  <text x="190" y="594" class="bar-txt" fill="#9a3412">Repair K + 1: Cauchy GF(256) Parity (W bytes)</text>
+
+  <!-- Dots -->
+  <circle cx="420" cy="624" r="3" fill="#ea580c"/>
+  <circle cx="436" cy="624" r="3" fill="#ea580c"/>
+  <circle cx="452" cy="624" r="3" fill="#ea580c"/>
+  <circle cx="468" cy="624" r="3" fill="#ea580c"/>
+  <circle cx="484" cy="624" r="3" fill="#ea580c"/>
+  <text x="58" y="628" class="row-lbl" fill="#334155">...</text>
+
+  <!-- Row K + count - 1 -->
+  <text x="58" y="666" class="row-lbl" fill="#334155">K + count - 1</text>
+  <rect x="174" y="644" width="552" height="34" rx="5" fill="#ffedd5" stroke="#ea580c" stroke-width="1.6"/>
+  <text x="190" y="666" class="bar-txt" fill="#9a3412">Repair K + count - 1: Cauchy GF(256) Parity (W bytes)</text>
+
+  <!-- Bottom MDS note -->
+  <text x="40" y="732" class="footer">ⓘ Systematic MDS Property: Any k_eff symbols out of the (k_eff + count) transmitted rows uniquely reconstruct all lost source symbols.</text>
+
+  <!-- ==================== RIGHT PANEL: MATH & RECOVERY ==================== -->
+  <text x="872" y="120" class="panel-title" fill="#0f172a">Cauchy Encoding &amp; MDS Recovery</text>
+
+  <!-- Top Right Card: Normalized Cauchy Matrix -->
+  <rect x="872" y="140" width="448" height="248" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.8"/>
+  <text x="894" y="170" class="card-title" fill="#0369a1">Normalized Cauchy Generator Matrix</text>
+
+  <!-- Formula box -->
+  <rect x="894" y="186" width="404" height="74" rx="8" fill="#ffffff" stroke="#bae6fd" stroke-width="1.5"/>
+  <text x="1096" y="216" text-anchor="middle" class="formula">G[row, col] = (K ⊕ col) / (row ⊕ col)</text>
+  <text x="1096" y="242" text-anchor="middle" class="bar-sub" fill="#475569">over GF(2⁸) (0x11d)  |  row ∈ [K .. N-1], col ∈ [0 .. K-1]</text>
+
+  <!-- Bullets -->
+  <text x="894" y="292" class="bullet">• Row K (first repair): coeff = 1 for all cols → pure XOR</text>
+  <text x="894" y="320" class="bullet">• Coeffs depend only on K, not k_eff → zero-cost shortening</text>
+  <text x="894" y="348" class="bullet">• Every square submatrix is invertible (MDS guarantee)</text>
+  <text x="894" y="372" class="bullet">• 8 KiB split-nibble LUT (AVX2 / SSSE3 / NEON)</text>
+
+  <!-- Bottom Right Card: Erasure Recovery -->
+  <rect x="872" y="408" width="448" height="294" rx="10" fill="#faf5ff" stroke="#7c3aed" stroke-width="1.8"/>
+  <text x="894" y="438" class="card-title" fill="#5b21b6">Receiver Erasure Recovery (m losses)</text>
+
+  <!-- Step 1: Received inputs -->
+  <rect x="894" y="456" width="204" height="44" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="996" y="483" text-anchor="middle" class="bar-txt" fill="#14532d">k_eff - m Sources</text>
+
+  <text x="1113" y="485" text-anchor="middle" class="panel-title" fill="#5b21b6">+</text>
+
+  <rect x="1128" y="456" width="170" height="44" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="1213" y="483" text-anchor="middle" class="bar-txt" fill="#78350f">Any m Repairs</text>
+
+  <line x1="1096" y1="502" x2="1096" y2="528" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+
+  <!-- Step 2: Invert submatrix -->
+  <rect x="894" y="532" width="404" height="52" rx="6" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="1096" y="555" text-anchor="middle" class="step-title" fill="#4c1d95">Invert m × m Cauchy Submatrix &amp; Fold Present Coeffs</text>
+  <text x="1096" y="574" text-anchor="middle" class="step-sub">Computes combined m × (m + p) linear-combination matrix</text>
+
+  <line x1="1096" y1="584" x2="1096" y2="610" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+
+  <!-- Step 3: Reconstruct -->
+  <rect x="894" y="614" width="404" height="52" rx="6" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="1096" y="637" text-anchor="middle" class="step-title" fill="#4c1d95">Reconstruct m Lost Sources (W bytes each)</text>
+  <text x="1096" y="656" text-anchor="middle" class="step-sub">Single tiled SIMD pass → deliver STREAM / DATAGRAM frames</text>
+
+  <!-- Bottom line -->
+  <text x="1096" y="690" text-anchor="middle" class="bar-sub" fill="#5b21b6">Triggers REPAIR_ACK (0x3f02)  |  Up to 32 active receive blocks</text>
+</svg>
