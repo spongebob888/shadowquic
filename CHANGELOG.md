@@ -7,19 +7,7 @@ Version links compare each release with the preceding tag.
 
 ## [0.5.1](https://github.com/spongebob888/shadowquic/compare/v0.5.0...v0.5.1) - 2026-12-29
 
-Republishes 0.5.0 with the released tree: the 0.5.0 crate on crates.io was
-published before the last 0.5.0 commits landed.
-
-### Changed
-
-- Require quinn-jls 0.5.3, which carries the QUIC-level FEC implementation.
-- Updated README.
-
-### Fixed
-
-- Scatter ephemeral listener retries across the port space.
-- Synchronize DHCP lease worker startup so callers cannot race with the
-  initial directory reload.
+Dummy release, no update
 
 ## [0.5.0](https://github.com/spongebob888/shadowquic/compare/v0.4.16...v0.5.0) - 2026-12-29
 
