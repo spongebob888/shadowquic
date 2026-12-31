@@ -1,3 +1,5 @@
+#![cfg(feature = "sunnyquic-noq")]
+
 mod common;
 
 use std::{sync::Arc, time::Duration};

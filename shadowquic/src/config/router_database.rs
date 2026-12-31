@@ -166,6 +166,7 @@ pub fn default_force() -> bool {
 }
 
 impl RouterDatabaseCfg {
+    #[cfg(any(test, feature = "router-db"))]
     pub(crate) fn cache_size(&self) -> usize {
         match self {
             Self::Country(_) => default_cache_size(),
@@ -174,6 +175,7 @@ impl RouterDatabaseCfg {
         }
     }
 
+    #[cfg(any(test, feature = "router-db"))]
     pub(crate) fn uses_mmdb(&self) -> bool {
         self.kind() == RouterDBKind::Country
             && self
