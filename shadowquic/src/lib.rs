@@ -123,6 +123,13 @@ impl ProxyRequest {
 #[async_trait]
 pub trait UdpSend: Send + Sync + Unpin {
     async fn send_to(&self, buf: Bytes, addr: SocksAddr) -> Result<usize, SError>; // addr is proxy addr
+    /// Resolves when the receiver this sender feeds is gone, i.e. the
+    /// association that owns this socket has ended. A sender whose lifetime is
+    /// not tied to a channel never resolves, so a relay that selects on this
+    /// keeps running until its stream ends.
+    async fn closed(&self) {
+        std::future::pending::<()>().await
+    }
 }
 /// Nonblocking sender
 #[async_trait]
@@ -314,15 +321,21 @@ impl UdpSend for Sender<(Bytes, SocksAddr)> {
         let siz = buf.len();
         self.send((buf, addr))
             .await
-            .map_err(|_| SError::InboundUnavailable)?;
+            .map_err(|_| SError::UDPSessionClosed("udp session receiver dropped".into()))?;
         Ok(siz)
+    }
+    async fn closed(&self) {
+        Sender::closed(self).await
     }
 }
 #[async_trait]
 impl UdpRecv for Receiver<(Bytes, SocksAddr)> {
     async fn recv_from(&mut self) -> Result<(Bytes, SocksAddr), SError> {
-        let r = self.recv().await.ok_or(SError::OutboundUnavailable)?;
-        Ok(r)
+        // A dropped sender ends the association; keep it distinguishable from a
+        // failing outbound so relays can report it as teardown, not as an error.
+        self.recv()
+            .await
+            .ok_or_else(|| SError::UDPSessionClosed("udp session sender dropped".into()))
     }
 }
 pub struct Manager {
@@ -413,7 +426,14 @@ impl RequestDispatcher {
         }
         tracing::debug!(event = "routing:outbound_selected", outbound = %outbound_tag, dst = %req.dst(), "routing request");
         if let Err(error) = outbound.handle(req).await {
-            error!(event = "proxy:request_failed", outbound = %outbound_tag, %error, "error handling request");
+            // A peer that answers one datagram and closes its association ends
+            // the session normally; dns-udp opens one per query, so logging that
+            // at error level reports every successful query as a failure.
+            if error.is_session_end() {
+                tracing::debug!(event = "proxy:session_ended", outbound = %outbound_tag, %error, "session ended");
+            } else {
+                error!(event = "proxy:request_failed", outbound = %outbound_tag, %error, "error handling request");
+            }
         }
     }
 

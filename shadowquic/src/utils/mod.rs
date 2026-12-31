@@ -18,3 +18,15 @@ pub(crate) mod tls;
 pub mod protect_socket;
 
 pub mod replay_stream;
+
+#[cfg(test)]
+mod tests {
+    use crate::error::SError;
+
+    #[test]
+    fn only_udp_teardown_counts_as_a_session_end() {
+        assert!(SError::UDPSessionClosed("sender dropped".into()).is_session_end());
+        assert!(!SError::OutboundUnavailable.is_session_end());
+        assert!(!SError::InboundUnavailable.is_session_end());
+    }
+}
