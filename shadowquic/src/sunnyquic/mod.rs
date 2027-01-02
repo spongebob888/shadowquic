@@ -5,9 +5,6 @@ use crate::msgs::squic::{SUNNY_QUIC_AUTH_LEN, SunnyCredential};
 pub mod inbound;
 pub mod outbound;
 
-#[cfg(any(feature = "sunnyquic-gm-quic", feature = "sunnyquic-noq"))]
-pub(crate) mod dynamic_cert;
-
 #[cfg(all(feature = "sunnyquic-gm-quic", not(feature = "sunnyquic-noq")))]
 mod gm_quic_wrapper;
 #[cfg(all(feature = "sunnyquic-gm-quic", not(feature = "sunnyquic-noq")))]
